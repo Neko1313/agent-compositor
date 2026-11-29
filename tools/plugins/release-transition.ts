@@ -34,19 +34,26 @@ export async function verifiedPreviousArchive(previous:Previous,fetcher:typeof f
 }
 
 /** Real managed transitions, using published previous bytes and the exact candidate. */
-export async function exerciseCiReleaseTransition(directory:string,previous:Previous,fetcher:typeof fetch,candidateArtifact?:{bytes:Buffer;sha256:string}){
- const name='ci-review',manifest=JSON.parse(await readFile(join(directory,'plugin.json'),'utf8'));
- assert.equal(manifest.name,name);assert.ok(compareVersions(manifest.version,previous.version)>0,'Candidate must follow the previous release');
+async function exerciseReleaseTransition(directory:string,previous:Previous,fetcher:typeof fetch,candidateArtifact?:{bytes:Buffer;sha256:string}){
+ const manifest=JSON.parse(await readFile(join(directory,'plugin.json'),'utf8'));
+ const name=manifest.name;
+ assert.ok(name==='ci-review'||name==='test-reports');
+ assert.ok(compareVersions(manifest.version,previous.version)>0,'Candidate must follow the previous release');
  if(candidateArtifact)assert.equal(digest(candidateArtifact.bytes),candidateArtifact.sha256);
- const bytes=await verifiedPreviousArchive(previous,fetcher),root=await realpath(await mkdtemp(join(tmpdir(),'ci-release-transition-')));
+ const bytes=await verifiedPreviousArchive(previous,fetcher),root=await realpath(await mkdtemp(join(tmpdir(),'plugin-release-transition-')));
  const cwd=join(root,'project'),home=join(root,'home'),market=join(root,'market'),observations:unknown[]=[];
- const settings={repository:'fixture/repo',maxRuns:3,maxChars:4000,timeoutMs:5000},provider=new ScriptedProvider([]);
+ const reportPlugin=name==='test-reports';
+ const settingsFile=name+'.json';
+ const reportPath='test-report.json';
+ const settings=reportPlugin?{path:reportPath,maxFailures:2,maxBytes:4000}:{repository:'fixture/repo',maxRuns:3,maxChars:4000,timeoutMs:5000};
+ const provider=new ScriptedProvider([]);
  let app:BuiltApp|undefined,core:ReturnType<BuiltApp['createCore']>|undefined,downloads=0;
  const server=createServer((req,res)=>{downloads++;if(req.url==='/previous.tar.gz')res.end(bytes);else if(req.url==='/candidate.tar.gz'&&candidateArtifact)res.end(candidateArtifact.bytes);else{res.statusCode=404;res.end();}});
  try{
   await mkdir(cwd);await mkdir(home);await mkdir(join(market,'.claude-plugin'),{recursive:true});
   await cp(directory,join(market,'plugins',name),{recursive:true,dereference:false});
-  await writeFile(join(cwd,'agent-compositor.json'),JSON.stringify({agent:{projectContext:false,skills:false,fileReferences:false},permissions:{rules:[{tool:'ci_review',decision:'allow'}]}}));
+  await writeFile(join(cwd,'agent-compositor.json'),JSON.stringify({agent:{projectContext:false,skills:false,fileReferences:false},permissions:{rules:[{tool:reportPlugin?'test_report':'ci_review',decision:'allow'}]}}));
+  if(reportPlugin) await cp(new URL('./fixtures/test-reports/vitest.json',import.meta.url),join(cwd,reportPath));
   await writeFile(join(cwd,'user-draft.txt'),'PRESERVED_TRANSITION_DRAFT\n');
   await new Promise<void>((done,fail)=>{server.once('error',fail);server.listen(0,'127.0.0.1',done);});
   const base=`http://127.0.0.1:${(server.address() as import('node:net').AddressInfo).port}`;
@@ -63,19 +70,32 @@ export async function exerciseCiReleaseTransition(directory:string,previous:Prev
     const release=JSON.parse(await readFile(join(current.plugins[0].dir,'release.json'),'utf8'));
     assert.equal(release.plugin,name);assert.equal(release.version,version);assert.equal(release.platform,`${process.platform}-${process.arch}`);assert.equal(release.hostApi,1);
    }
-   assert.deepEqual(await current.storage.config('ci-review.json'),settings);
+   assert.deepEqual(await current.storage.config(settingsFile),settings);
    const calls:any[]=[],events:any[]=[],active=core!;
-   active.host.unregisterPlugin('transition-gh');active.host.registerPlugin({name:'transition-gh',version:'1.0.0',trust:'trusted'},{'service.exec.run':event=>{
-    if(event.plugin!==name)return;calls.push(event);return{value:{exitCode:0,stdout:'[]',stderr:''}};
-   }});
+   if(!reportPlugin){
+    active.host.unregisterPlugin('transition-gh');
+    active.host.registerPlugin({name:'transition-gh',version:'1.0.0',trust:'trusted'},{'service.exec.run':event=>{
+     if(event.plugin!==name)return;calls.push(event);return{value:{exitCode:0,stdout:'[]',stderr:''}};
+    }});
+   }
    const unsubscribe=active.subscribe(event=>{if(event.kind==='catalog')events.push(event);});
    try{
-    const result=await active.invokeTool('ci_review',{action:'runs'});assert.equal(result.ok,true,result.error??'CI review operation failed');assert.deepEqual(JSON.parse((result.output as any).output),[]);
-    await active.submit('/ci');assert.equal(active.failure,undefined);assert.ok(events.some(event=>event.event==='ui.surface'&&event.input.plugin===name&&event.input.title==='CI review'));
-    assert.equal(calls.length,1,'Opening the panel must not fetch again');assert.equal(calls[0].args[calls[0].args.indexOf('--repo')+1],settings.repository);
-    assert.equal(calls[0].args[calls[0].args.indexOf('--limit')+1],String(settings.maxRuns));assert.equal(calls[0].timeoutMs,settings.timeoutMs);
+    if(reportPlugin){
+     const result=await active.invokeTool('test_report',{path:reportPath});
+     assert.equal(result.ok,true,result.error??'Test report operation failed');
+     const report=result.output as {total:number;passed:number;failed:number;skipped:number};
+     assert.deepEqual([report.total,report.passed,report.failed,report.skipped],[3,1,1,1]);
+     await active.submit('/test-report');
+     assert.equal(active.failure,undefined);
+     assert.ok(events.some(event=>event.event==='ui.surface'&&event.input.plugin===name&&event.input.title==='Test reports'));
+    }else{
+     const result=await active.invokeTool('ci_review',{action:'runs'});assert.equal(result.ok,true,result.error??'CI review operation failed');assert.deepEqual(JSON.parse((result.output as any).output),[]);
+     await active.submit('/ci');assert.equal(active.failure,undefined);assert.ok(events.some(event=>event.event==='ui.surface'&&event.input.plugin===name&&event.input.title==='CI review'));
+     assert.equal(calls.length,1,'Opening the panel must not fetch again');assert.equal(calls[0].args[calls[0].args.indexOf('--repo')+1],settings.repository);
+     assert.equal(calls[0].args[calls[0].args.indexOf('--limit')+1],String(settings.maxRuns));assert.equal(calls[0].timeoutMs,settings.timeoutMs);
+    }
    }finally{unsubscribe();}
-   assert.deepEqual(await current.storage.config('ci-review.json'),settings,'Behavior probes must not rewrite the tested settings');
+   assert.deepEqual(await current.storage.config(settingsFile),settings,'Behavior probes must not rewrite the tested settings');
    assert.equal(await readFile(join(cwd,'user-draft.txt'),'utf8'),'PRESERVED_TRANSITION_DRAFT\n');
    assert.equal(await readFile(join(current.storage.paths.state,'unrelated.json'),'utf8'),'{"keep":"UNRELATED_SETTINGS"}\n');
    const lock=JSON.parse(await readFile(join(current.storage.paths.state,'extensions-state.json'),'utf8')).installed[name];assert.equal(lock.version,version);
@@ -84,7 +104,7 @@ export async function exerciseCiReleaseTransition(directory:string,previous:Prev
   assert.equal((await core.invokeTool('marketplace_control',{action:'add',source:market,scope:'project'})).ok,true);
   const install=await control('install',{name:name+'@release-transition'});assert.equal(install.version,previous.version);assert.equal(install.activated,false);
   await app.reloadPlugins(core);assert.equal(app.plugins.length,0,'Installation must remain inactive');
-  await app.storage.configure('ci-review.json',settings,'project');await writeFile(join(app.storage.paths.state,'unrelated.json'),'{"keep":"UNRELATED_SETTINGS"}\n');
+  await app.storage.configure(settingsFile,settings,'project');await writeFile(join(app.storage.paths.state,'unrelated.json'),'{"keep":"UNRELATED_SETTINGS"}\n');
   await control('enable');await app.reloadPlugins(core);assert.equal((await observe('previous-active',previous.version)).commit,previous.sha256);
   await publish(manifest.version,candidateArtifact?archiveSource(base+'/candidate.tar.gz',candidateArtifact.sha256):'./plugins/'+name);
   const updates=await control('check-updates');assert.ok(updates.updates.some((row:any)=>row.name===name&&row.installedVersion===previous.version&&row.availableVersion===manifest.version&&row.updateAvailable));
@@ -101,13 +121,13 @@ export async function exerciseCiReleaseTransition(directory:string,previous:Prev
 }
 
 if(import.meta.main){
- const ctx=await scenarioContext();assert.equal(ctx.identity.plugin,'ci-review');assert.ok(ctx.previousVersion&&ctx.previousArtifact);
+ const ctx=await scenarioContext();assert.ok(['ci-review','test-reports'].includes(ctx.identity.plugin));assert.ok(ctx.previousVersion&&ctx.previousArtifact);
  const network=new NetworkClient();network.configure(await readSettings(process.cwd(),'proxy.json'));
  try{
   // The archive path is supplied separately so the normal manager exercises its
   // archive branch too, rather than only copying an extracted package directory.
   const artifact=ctx.stage==='artifact'?{bytes:await readFile(ctx.artifact),sha256:ctx.artifactSha256}:undefined;
-  const result=await withCandidate(ctx,directory=>exerciseCiReleaseTransition(directory,{version:ctx.previousVersion,...ctx.previousArtifact},network.fetch('tools'),artifact));
+  const result=await withCandidate(ctx,directory=>exerciseReleaseTransition(directory,{version:ctx.previousVersion,...ctx.previousArtifact},network.fetch('tools'),artifact));
   const file=ctx.caseId+'.observations.json';await writeFile(join(ctx.output,file),JSON.stringify(result,null,2)+'\n');
   await finishScenario({id:ctx.caseId,kind:ctx.stage==='artifact'?'artifact':'upgrade',status:'passed',previous:result.previous,evidence:[await scenarioEvidence(file)]});
  }finally{await network.close();}

@@ -1,5 +1,5 @@
 import {expect,it,vi} from 'vitest';
-import {verifiedPreviousArchive} from './ci-review-upgrade.js';
+import {verifiedPreviousArchive} from './release-transition.js';
 import {digest} from './certification.js';
 const bytes=Buffer.from('pinned previous release bytes'),previous={version:'0.1.0',url:'https://releases.example/previous.tar.gz',sha256:digest(bytes)};
 it('follows a secure release redirect and returns only checksum-verified bytes',async()=>{

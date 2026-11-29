@@ -30,7 +30,7 @@
     "darwin-x64",
     "darwin-arm64"
   ],
-  "previousVersion": null,
+  "previousVersion": "0.1.1",
   "cases": [
     {
       "id": "package-lifecycle",
@@ -316,6 +316,68 @@
         "file": "tools/plugins/visual-scenario.ts",
         "args": []
       }
+    },
+    {
+      "id": "published-transition",
+      "kind": "upgrade",
+      "requirements": [
+        "release.upgrade",
+        "release.rollback"
+      ],
+      "setup": "Install the previous published archive by checksum, activate it, then update to the exact candidate and roll back through the normal plugin manager.",
+      "expect": [
+        "Report parsing, the panel, scoped settings and the draft survive update, restart and rollback.",
+        "Rollback restores the locked backup without downloading it again."
+      ],
+      "forbidden": [
+        "Fallback package sources, synthetic previous releases, lost settings or model inference."
+      ],
+      "timeoutMs": 180000,
+      "run": {
+        "runner": "scenario",
+        "file": "tools/plugins/release-transition.ts",
+        "args": []
+      }
+    },
+    {
+      "id": "published-transition-artifact",
+      "kind": "artifact",
+      "requirements": [
+        "release.upgrade",
+        "release.rollback"
+      ],
+      "setup": "Install the previous published archive by checksum, activate it, then update to the exact candidate and roll back through the normal plugin manager.",
+      "expect": [
+        "Report parsing, the panel, scoped settings and the draft survive update, restart and rollback.",
+        "Rollback restores the locked backup without downloading it again."
+      ],
+      "forbidden": [
+        "Fallback package sources, synthetic previous releases, lost settings or model inference."
+      ],
+      "timeoutMs": 180000,
+      "run": {
+        "runner": "scenario",
+        "file": "tools/plugins/release-transition.ts",
+        "args": []
+      }
     }
-  ]
+  ],
+  "previousArtifacts": {
+    "linux-x64": {
+      "url": "https://github.com/Neko1313/agent-compositor/releases/download/plugin%2Ftest-reports%2Fv0.1.1/test-reports-0.1.1-linux-x64.tar.gz",
+      "sha256": "e99ff52c724f29acc6f77e29bede522c5342f6f0d8b3b66f08d2515b46caa3c4"
+    },
+    "linux-arm64": {
+      "url": "https://github.com/Neko1313/agent-compositor/releases/download/plugin%2Ftest-reports%2Fv0.1.1/test-reports-0.1.1-linux-arm64.tar.gz",
+      "sha256": "73feb8a73ac8a0f972c5856037a829b1e21a4f03c44bdfa83b0e5b318bf8ed70"
+    },
+    "darwin-x64": {
+      "url": "https://github.com/Neko1313/agent-compositor/releases/download/plugin%2Ftest-reports%2Fv0.1.1/test-reports-0.1.1-darwin-x64.tar.gz",
+      "sha256": "86e25df6d4d8199789d0b4ab37c96af56313de0c0d87fd6d594dc535960b3015"
+    },
+    "darwin-arm64": {
+      "url": "https://github.com/Neko1313/agent-compositor/releases/download/plugin%2Ftest-reports%2Fv0.1.1/test-reports-0.1.1-darwin-arm64.tar.gz",
+      "sha256": "e74800525f238f5ee15f1cab6ead2414d641c7d87a96ce4c2efd6df3e5b32e95"
+    }
+  }
 }

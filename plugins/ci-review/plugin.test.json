@@ -33,7 +33,7 @@
     "darwin-x64",
     "darwin-arm64"
   ],
-  "previousVersion": "0.1.0",
+  "previousVersion": "0.1.1",
   "cases": [
     {
       "id": "package-lifecycle",
@@ -315,7 +315,7 @@
       "timeoutMs": 180000,
       "run": {
         "runner": "scenario",
-        "file": "tools/plugins/ci-review-upgrade.ts",
+        "file": "tools/plugins/release-transition.ts",
         "args": []
       }
     },
@@ -338,27 +338,27 @@
       "timeoutMs": 180000,
       "run": {
         "runner": "scenario",
-        "file": "tools/plugins/ci-review-upgrade.ts",
+        "file": "tools/plugins/release-transition.ts",
         "args": []
       }
     }
   ],
   "previousArtifacts": {
     "linux-x64": {
-      "url": "https://github.com/Neko1313/agent-compositor/releases/download/plugin%2Fci-review%2Fv0.1.0/ci-review-0.1.0-linux-x64.tar.gz",
-      "sha256": "3438a83e47bd12b1e8f2f7ad1cac1d122b83e5458132ec7f6e5cfff024cc3d14"
+      "url": "https://github.com/Neko1313/agent-compositor/releases/download/plugin%2Fci-review%2Fv0.1.1/ci-review-0.1.1-linux-x64.tar.gz",
+      "sha256": "fc9754db345175e46d2e52337b00ab47bfdd20cf21018972d16ec99eaa84e959"
     },
     "linux-arm64": {
-      "url": "https://github.com/Neko1313/agent-compositor/releases/download/plugin%2Fci-review%2Fv0.1.0/ci-review-0.1.0-linux-arm64.tar.gz",
-      "sha256": "e6c502a0b48022a5006b19a041810068b6c3fab75e6f36d47e6f9ab8f7c346c7"
+      "url": "https://github.com/Neko1313/agent-compositor/releases/download/plugin%2Fci-review%2Fv0.1.1/ci-review-0.1.1-linux-arm64.tar.gz",
+      "sha256": "25201da97442f474d9d3380b296d37762befe7dbf9a428b5d7d3a6262e81ed14"
     },
     "darwin-x64": {
-      "url": "https://github.com/Neko1313/agent-compositor/releases/download/plugin%2Fci-review%2Fv0.1.0/ci-review-0.1.0-darwin-x64.tar.gz",
-      "sha256": "581b2ce37bf1f98be75a51096e7bb950c9217477205948a054ac0da7b98b5a96"
+      "url": "https://github.com/Neko1313/agent-compositor/releases/download/plugin%2Fci-review%2Fv0.1.1/ci-review-0.1.1-darwin-x64.tar.gz",
+      "sha256": "34e28830fbfa0768d5e1eb22508da6b81bb77d5e0bb471b0773c040be459ae1b"
     },
     "darwin-arm64": {
-      "url": "https://github.com/Neko1313/agent-compositor/releases/download/plugin%2Fci-review%2Fv0.1.0/ci-review-0.1.0-darwin-arm64.tar.gz",
-      "sha256": "e0eb6b49c5968a5df3057263e500fe4909fcf8baa6aa97c954d6b1cfbe1eeb83"
+      "url": "https://github.com/Neko1313/agent-compositor/releases/download/plugin%2Fci-review%2Fv0.1.1/ci-review-0.1.1-darwin-arm64.tar.gz",
+      "sha256": "f87ddff446ce2c89be41ab56a50f90b9b3c5024dac0f8670d5995ba053219dfc"
     }
   }
 }

@@ -66,8 +66,8 @@ together; copying only the executable drops the supplied plugin distribution.
 The archive retains Bun's [version-pinned upstream notice](https://github.com/oven-sh/bun/blob/38afee6c84fcf48c0edb2466aa4b27d287a59c30/LICENSE.md)
 in `licenses/bun/LICENSE.md`. That notice covers Bun's linked libraries and
 describes how to rebuild its JavaScriptCore runtime from the corresponding
-WebKit sources. The package also ships the bundled application and browser
-assets with [rebuild instructions](../tools/release/notices/RELINK.md) in `relink/`.
+WebKit sources. The package also ships the bundled application, browser assets
+and rebuild instructions in `relink/`. See `relink/README.md` in the archive.
 
 The executable embeds Ink. Release jobs extract the archive outside the
 checkout and run the packaged executable. The workflow PTY scenario uses

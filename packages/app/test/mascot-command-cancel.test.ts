@@ -61,8 +61,9 @@ it('does not resume UI or an animation timer after a mascot command is cancelled
   expect(await config()).toMatchObject({enabled:true});expect(actualOnHandler).toBeDefined();
   const before=ui.length;controller.abort(Error('Cancel the mascot command'));release.resolve();
   await actualOnHandler!.catch(()=>{});
-  await vi.advanceTimersByTimeAsync(1000);
   expect(await outcome).toMatchObject({error:expect.any(Error)});
+  // Command settlement can schedule a host redraw after the handler returns.
+  await vi.advanceTimersByTimeAsync(1000);
   expect({laterUI:ui.slice(before),timers:vi.getTimerCount()}).toEqual({laterUI:[],timers:0});
   expect(hasImage()).toBe(false);
   expect(await config()).toMatchObject({enabled:true});expect(provider.requests).toEqual([]);

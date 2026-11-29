@@ -37,20 +37,35 @@ const request: () => CompletionRequest = () => ({
     { name: "read", description: "read file", parameters: { type: "object" } },
   ],
 });
-async function collect(provider: NativeProvider) {
+async function collect(provider: NativeProvider, completion = request()) {
   const result: ProviderEvent[] = [];
-  for await (const event of provider.complete(request())) result.push(event);
+  for await (const event of provider.complete(completion)) result.push(event);
   return result;
 }
 describe("native provider protocols", () => {
-  it.each(['anthropic','gemini','openai-responses'] as const)('encodes configured reasoning effort for %s',async(type)=>{
-    const events=type==='anthropic'?[{type:'message_stop'}]:type==='gemini'?[{candidates:[{content:{parts:[{text:'ok'}]},finishReason:'STOP'}]}]:[{type:'response.completed',response:{status:'completed'}}];
-    const f=await fixture(events);await collect(new NativeProvider({type,baseUrl:f.url,apiKey:'',model:'test',reasoningEffort:'high'}));
-    const body=f.captured().body;
-    if(type==='anthropic')expect(body.output_config).toEqual({effort:'high'});
-    else if(type==='gemini')expect(body.generationConfig.thinkingConfig).toEqual({thinkingLevel:'HIGH'});
-    else expect(body.reasoning).toEqual({effort:'high'});
-  });
+  it.each(['anthropic', 'gemini', 'openai-responses'] as const)(
+    'encodes configured and request-local reasoning effort for %s',
+    async type => {
+      const events = type === 'anthropic' ? [{ type: 'message_stop' }]
+        : type === 'gemini' ? [{ candidates: [{ content: { parts: [{ text: 'ok' }] }, finishReason: 'STOP' }] }]
+        : [{ type: 'response.completed', response: { status: 'completed' } }];
+      const f = await fixture(events);
+      const config = { type, baseUrl: f.url, apiKey: '', model: 'test' };
+      const provider = new NativeProvider(Object.freeze({ ...config, reasoningEffort: 'high' }));
+      const field = type === 'anthropic' ? 'output_config' : type === 'gemini' ? 'generationConfig.thinkingConfig' : 'reasoning';
+      const expected = (effort: string) => type === 'gemini' ? { thinkingLevel: effort.toUpperCase() } : { effort };
+
+      await collect(provider);
+      expect(f.captured().body).toHaveProperty(field, expected('high'));
+      await collect(provider, { ...request(), reasoningEffort: 'low' });
+      expect(f.captured().body).toHaveProperty(field, expected('low'));
+      await collect(provider);
+      expect(f.captured().body).toHaveProperty(field, expected('high'));
+
+      await collect(new NativeProvider(config));
+      expect(f.captured().body).not.toHaveProperty(field);
+    },
+  );
   it("uses Anthropic messages, accepts initial tool input and includes cache tokens", async () => {
     const f = await fixture([
       {

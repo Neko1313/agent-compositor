@@ -1,29 +1,26 @@
 import {describe,expect,it} from 'vitest';
 import {decodeLine,encodeMessage,RendererState,type RenderMessage,type WireMessage} from '@agent-compositor/protocol';
 import {RendererState as InkRendererState} from '../../renderer-ink/src/state.js';
-import {OpenTuiWireStore} from '../../renderer-opentui/src/wire-store.js';
 import {SessionPane} from './pane.js';
 
 function capture(columns=12,rows=3){
-  const messages:WireMessage[]=[],shared=new RendererState(),ink=new InkRendererState(),open=new OpenTuiWireStore();
+  const messages:WireMessage[]=[],shared=new RendererState(),ink=new InkRendererState();
   const pane=new SessionPane('conversation',message=>{
     const decoded=decodeLine(encodeMessage(message));messages.push(decoded);
-    shared.apply(decoded);ink.apply(decoded);open.apply(decoded);
+    shared.apply(decoded);ink.apply(decoded);
   });
   pane.declarePane(columns,rows);
   const text=()=>shared.grid('session')!.toLines();
   function parity(){
     expect(ink.grid('session')!.toLines()).toEqual(text());
-    const grid=open.snapshot().text.grids.get('session')!;
-    expect(grid.rows.map(row=>row.map(segment=>segment.text).join('').trimEnd())).toEqual(text());
-    expect(grid.cursor).toEqual(shared.grid('session')!.cursor);
+    expect(ink.grid('session')!.cursor).toEqual(shared.grid('session')!.cursor);
   }
-  return{pane,messages,shared,ink,open,text,parity};
+  return{pane,messages,shared,text,parity};
 }
 const diffs=(messages:WireMessage[])=>messages.filter((message):message is RenderMessage=>message.type==='render'&&message.mode==='diff');
 
 describe('SessionPane wire contract',()=>{
-  it('emits a canonical declaration, dimensioned full grid and cursor initialization through both frontend stores',()=>{
+  it('emits a canonical declaration, dimensioned full grid and cursor initialization through shared protocol and Ink',()=>{
     const t=capture();
     expect(t.messages[0]).toEqual({type:'declare',surfaces:[{id:'session',kind:'pane',site:'conversation',title:'conversation'}]});
     expect(t.messages[1]).toMatchObject({type:'render',surface:'session',mode:'full',flush:true});

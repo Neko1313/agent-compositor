@@ -1,6 +1,6 @@
 # slash-commands
 
-/help, /status, /usage — command palette harvested from Claude Code / Gemini CLI slash-command UX. Drop this folder to remove.
+`/help`, `/status` and `/usage` show available commands, session state and token usage.
 
 ## Use
 

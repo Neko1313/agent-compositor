@@ -67,6 +67,26 @@ describe('multiple attached projects',()=>{
     expect((await f.core.invokeTool('read',{path:join(f.other,'hello.txt')})).ok).toBe(false);
   });
 
+  it('loads a delegated reference as worker context without granting unselected files', async () => {
+    const f = await fixture({ agent: { skills: false, controlTools: ['task'], projectContext: true } }, [
+      { toolCalls: [{ name: 'task', args: { prompt: 'Compare @src/local.txt with @"~/other project/hello.txt"' } }] },
+      { text: 'Reviewed the file I could access.' },
+      { text: 'Worker reported its result.' },
+    ]);
+    await mkdir(join(f.cwd, 'src'));
+    await writeFile(join(f.cwd, 'src', 'local.txt'), 'Local reference contents');
+    await writeFile(join(f.cwd, 'src', 'CLAUDE.md'), 'Nested worker rules');
+    await f.core.submit('Ask the worker to compare the two paths.');
+    expect(f.core.failure).toBeUndefined();
+    expect(f.provider.requests).toHaveLength(3);
+    const messages = f.provider.requests[1].messages;
+    expect(messages.find(message => message.role === 'user')?.content).toContain('Local reference contents');
+    expect(messages.some(message => message.role === 'system' && message.content.includes('Nested worker rules'))).toBe(true);
+    expect(JSON.stringify(messages)).not.toContain('External project evidence');
+    expect(JSON.stringify(f.provider.requests[2].messages)).not.toContain('Nested worker rules');
+    expect(f.core.workspace.list()).toHaveLength(1);
+  });
+
   it('applies a canonical path denial when a symlink points into an otherwise attached project',async()=>{
     const f=await fixture({workspacePaths:['~/other project'],permissions:{rules:[{tool:'read',path:'/**/hello.txt',decision:'deny'}]}});
     await symlink(join(f.other,'hello.txt'),join(f.cwd,'alias.txt'));
@@ -89,7 +109,7 @@ describe('multiple attached projects',()=>{
     expect(await f.core.invokeTool('read',{path:'~/other project/hello.txt'})).toMatchObject({ok:true,output:{content:'External project evidence'}});
     expect((await f.core.invokeTool('read',{path:join(f.other,'sibling.txt')})).ok).toBe(false);
     await f.core.submit(`Compare @"${f.other}" with @.`);
-    expect(f.provider.requests[1].messages.at(-1)?.content).toContain('External project conventions');
+    expect(f.provider.requests[1].messages.some(message=>message.role==='system'&&message.content.includes('External project conventions'))).toBe(true);
     expect((await f.core.invokeTool('read',{path:join(f.other,'sibling.txt')})).ok).toBe(true);
     const expanded=await expandReferences(f.cwd,'Use @"../home/other project/hello.txt"',{workspace:f.core.workspace});expect(expanded.text).toContain('External project evidence');
   });

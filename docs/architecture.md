@@ -6,7 +6,7 @@ this page to follow the active product path.
 
 ## Application assembly
 
-`packages/app/src/main.ts` selects terminal, plain or headless mode.
+`packages/app/src/main.ts` selects terminal, plain, headless or local web mode.
 `buildApp` in `packages/app/src/build.ts` resolves configuration and storage,
 composes model profiles and policy, loads explicitly enabled extensions and
 creates the active `AgentCore`.
@@ -18,11 +18,11 @@ Configuration + scoped selections + provider profiles
                          |
           AgentCore + services + extensions
                  /                  \
-           Headless                  AppUI
+      Headless / AG-UI host          AppUI
                                        |
                               Versioned JSONL protocol
                                        |
-                             Ink / OpenTUI renderer
+                             Ink renderer
 ```
 
 `packages/core` contains the active multi-turn engine. `packages/agent` is a
@@ -40,6 +40,261 @@ Tools use `tool.call`, `tool.check` and service contracts. Model transport, tool
 scheduling, context preparation, compaction and journal writes have replacement
 services. [Core customization](core-customization.md) documents selection and
 the capabilities a replacement strategy receives.
+
+### HTTP turn adapter
+
+`createAgentTurnHandler({resolveCore})` from `@agent-compositor/core` adapts
+a host-owned conversation to standard `Request` and `Response` objects. The
+host authenticates the caller and selects the conversation in `resolveCore`.
+The handler accepts a JSON POST with a nonempty `text` field (up to 64 KiB of
+request body) and streams NDJSON records with a common `turnId`. The records
+carry assistant text and the owned turn's status.
+
+`AgentCore.tryRunTurn` reserves an idle conversation without queueing the
+input or invoking an immediate command. A busy or unavailable conversation
+returns HTTP 409. Aborting the request or cancelling its response stream stops
+only its owned turn. Provider credentials, tools and permission policy stay in
+the host.
+
+To enable tool approvals and questions, create a
+`createAgentWebInteractions({previewApproval})` broker, spread its `callbacks`
+into the Core options, and pass the broker as `interactions` to the handler.
+The host's preview function selects what effective call details the client can
+review. Returning no preview declines the approval. The broker routes tool
+requests from the browser-owned turn and its foreground subagents, as well as
+attachment reads requested during the turn's prompt preparation.
+
+The stream delivers `interaction.request` with a `requestId` and the approval
+or question payload, and `interaction.closed` when the prompt is settled.
+Send a JSON POST to the same endpoint with `type: "interaction.response"`,
+the `turnId`, the `requestId`, and an `answer`. Use a boolean for a one-time
+approval decision, `{answers: [{id, selected, text?}]}` for questions, or
+`null` to dismiss the request. The handler authorizes each POST through the
+same resolver. Acceptance returns 204, invalid answers return 400, and
+unavailable requests return 409. Interaction responses allow up to 320 KiB
+for multibyte questionnaire answers. Unanswered requests close with the turn.
+
+### Configured AG-UI host
+
+`compositor --serve --cwd /path/to/project` opens the normal application
+through AG-UI. The server owns one Core and calls the same `buildApp` entry
+point as the other interfaces. `--continue` and `--resume ID` select an
+existing project conversation. The client restores visible user and assistant
+messages and then uses the official same-origin `HttpAgent` for new turns.
+Release binaries embed the browser assets.
+
+The terminal prints the loopback URL with an access fragment. The browser
+verifies it with the same origin and keeps it in the tab's session storage.
+The host checks the request host and origin and requires the bearer token for
+conversation and workflow requests. One web process owns one browser principal.
+
+When the configured Workflows plugin is active, `service.workflow.web` binds
+its own HTTP handlers and AG-UI state stream to that principal. The host
+supplies the Core and authorization callbacks. The plugin retains its run
+registry and template storage. The browser can inspect runs and their worker
+requests, while the ordinary workflow tool path authorizes launches and
+worker actions. Embedders can start this host from
+`startConfiguredAgUiHost` in `@agent-compositor/app`.
+
+For **Start template**, the configured host accepts a named JavaScript template
+as a user action. The AG-UI request uses `messages: []` and
+`forwardedProps.compositor.action` with `type: "workflow.startTemplate"`,
+`name`, `scope`, and optional `args`, `dependencies`, or `resumeFromRunId`.
+The host selects `workflow_run`. Core reserves an isolated user tool operation
+with the ordinary permission policy. The same native approval and receipt
+flow applies, and the successful `RUN_FINISHED.result.action` carries the
+run ID. The browser selects that run in Workflows. The configured host returns
+HTTP 422 with a specific error code for actions restricted by the
+[named-only JavaScript setting](../plugins/workflows/README.md#javascript-workflows).
+
+An embedder can enable this transport with `resolveUserAction` on
+`createAgentAgUiHandler` in authenticated native resume mode. The resolver
+chooses the tool, arguments, and optional result projection. The Core's user
+operation owns the approval, cancellation, and tool accounting.
+
+### AG-UI and the browser example
+
+`createAgentAgUiHandler({resolveCore, interactions})` uses the same admission and
+ownership rules for [AG-UI 1.0 HTTP and SSE](https://docs.ag-ui.com/spec/1.0/basic/transports/http-sse).
+The resolver authorizes the caller and selects the host-owned thread from the
+request's `threadId`. The handler uses the latest text user message and the
+Core's own conversation history. The host controls context, state and the
+available tools. The server reports run lifecycle and assistant text as
+standard AG-UI events.
+
+Set `interruptMode: 'resume'` for standard
+[AG-UI interrupts and resume](https://docs.ag-ui.com/spec/1.0/basic/patterns/interrupt-resume).
+An approval or question ends the SSE run with one interrupt. To answer it,
+POST a new run ID on the same thread with a `resume` entry carrying the
+interrupt ID and the decision. The handler validates the answer and continues
+the original Core turn in a fresh SSE segment. It holds interrupted Core
+turns in the current process for up to five minutes by default. Adjust the
+wait through `interruptTimeoutMs`. Hosts using the in-stream interaction
+response endpoint can use the default `custom` mode with Compositor
+`CUSTOM` events.
+
+To review long tool arguments in native resume mode, configure
+`approvalDocumentPath` and `resolveApprovalOwner` on the AG-UI handler. The
+owner callback derives a stable identity from the authenticated request. The
+same identity must own the turn, fetch its document and resume it. Keep the
+document route behind the same origin and authorization rules as the run
+endpoint. The broker's `previewApproval` callback can return
+`{preview, document}` with a short caption and a UTF-8 text snapshot. Each
+document can be up to 1 MiB, with a total of 4 MiB of documents per turn.
+
+The interrupt includes `metadata.compositor.document` with the byte length
+and SHA-256. POST `{threadId, runId, interruptId}` to the configured document
+path using the paused run's ID. The response has the snapshot and an
+`X-Compositor-Approval-Receipt` header. Verify the length and digest before
+displaying the complete snapshot. Resume with `{approved: true, receipt}` as
+the answer. The receipt belongs to the paused run, and a supplied `parentRunId`
+must match that run. A negative or cancelled answer requires no document fetch.
+The pending snapshot expires with the interrupt. Short string previews continue
+to use boolean answers.
+
+The native owner resolver can also authorize input from workflow workers
+after the starting chat turn finishes. The workflow plugin captures the owner
+before it enters its background context. Core binds a private capability to
+each active attempt and its worker lifetime. Normal worker permissions and
+the host's approval preview selector continue to apply.
+
+The Workflows panel lists pending worker requests and submits responses through
+authorized controls. A new Main chat turn can run while worker requests are pending.
+When a host authorizes an HTTP resume, wrap its control call in
+`core.withBackgroundHumanOwner(interactions.backgroundOwner(core, principal), control)`
+to bind the new attempt to the authenticated owner. Pending questions,
+approvals and receipts live in memory for the active attempt.
+
+Run `npm ci` and `bun examples/web-host.ts` from the repository root, then
+open `http://127.0.0.1:4717/`. The example uses `HttpAgent` from `@ag-ui/client`
+to stream chat over `POST /ag-ui` and continue approvals or questions across
+run segments. The server builds and serves the browser SDK on the same origin.
+[AG-UI TypeScript client](https://docs.ag-ui.com/sdk/js/client/http-agent).
+
+Open **Workflows** in the header to inspect a run. The panel has its own
+read-only AG-UI run at `POST /ag-ui/workflows`.
+It receives `STATE_SNAPSHOT` events for the run list, the selected run, and its
+authorized worker requests. Each connection starts with a fresh snapshot and
+reopens after its 30-second segment ends. The panel stays connected across chat
+turns. The host invalidates the snapshot when the workflow engine changes or
+when `interactions.subscribeBackgroundInteractions(core, principal, runId, listener)`
+reports a change for the selected run. Buttons for pause, resume, stop, retry,
+template actions, and answers use the authorized workflows HTTP routes.
+The Ink application shares the same plugin service and journal format.
+
+The configured host also exposes ordinary session-owned background tasks.
+`GET /ag-ui/tasks` returns `{tasks}` with task IDs, labels and states.
+`GET /ag-ui/tasks/:id` returns `{task}` for one task, including its output,
+error or token usage when recorded. Discovery advertises this endpoint through
+`features.backgroundTaskDetails`. The list contains summaries only.
+An available checkpoint is advertised as `resumable: true` on a task summary.
+Hosts with `features.backgroundTaskContinue` accept an authenticated native
+AG-UI user action in `forwardedProps.compositor.action` with `{type:"task.continue", id, prompt}`
+and an optional `description`. The action runs the ordinary `task` tool in
+the AG-UI approval channel and projects the new task's summary in the result.
+`POST /ag-ui/tasks/:id/stop` takes an empty body and returns `{task}` after
+cleanup. These endpoints use the current loopback bearer and origin. The
+browser polls while any task is active. Worker output is available to the
+session through `task_control`, and the model uses ordinary tool permissions
+for any action it takes after a task completes. On `--continue` or `--resume`,
+both frontends list the saved task history from that session's journal.
+
+Background tasks started by the authenticated AG-UI turn can ask questions and
+request permission. The Tasks list includes a pending request count. The web
+client loads the selected task's requests from `GET /ag-ui/tasks/:id/interactions`.
+It responds through `POST /ag-ui/tasks/:id/interactions/:requestId/answer` with
+`{answer}`. The companion `/document` POST serves the review snapshot with its
+receipt. The task owns these requests until it settles or is stopped. They use
+the same answer validation and document checks as workflow requests.
+
+Ink binds a local request channel to the active session. It retains a worker's
+request until `/tasks review <id>` opens the existing question, approval or
+form dialog. Approval details include the proposed arguments or the tool's
+review document. Stopping the task or leaving the session invalidates its
+pending requests.
+
+Send `Run a JavaScript workflow` to try a foreground JavaScript script with
+AG-UI approval. The workflow plugin runs permission-gated workers that submit
+validated JSON results. The browser and CLI share the same runtime. A rerun can
+replay completed worker results after the web host restarts with persistent
+project state. [JavaScript workflows](../plugins/workflows/README.md#javascript-workflows).
+
+Use **Try background JavaScript** to approve a script that returns
+a run ID while it works. The Workflows panel shows discovered workers, lets you
+pause or stop the run and displays its JSON result and logs. Start a new host
+with the same project state and resume a paused run to replay recorded results
+under the same ID. Browser controls operate on that saved run. New JavaScript
+source enters through the AG-UI chat tool approval.
+
+Choose **Save as template** on a JavaScript run to store its approved script in
+project or user scope. The template appears in the saved list and can be
+launched with new input after source review.
+
+Select **javascript-review · project · JavaScript** under saved templates and
+choose **Open in chat** to compose a named workflow request. The chat accepts
+JSON arguments, displays the resolved script for approval, and tracks the run
+in Workflows.
+Select **javascript-long-review** to try a longer source. The browser fetches
+the complete snapshot when the approval is pending and shows it in a
+scrollable review area before enabling approval.
+
+To try a revision, run **javascript-revision-base**, select the completed run
+and choose **javascript-revision** under saved templates. Check **Reuse results
+from the selected run** and open the request in chat. After approval the
+Workflows panel shows the source ID, new run ID and inherited worker count.
+
+Choose **javascript-worker-input** under saved templates for a worker question
+and an approval after the chat finishes. Select the new run to answer them in
+Workflows.
+Choose **javascript-live-progress** to see phases and log entries while the
+first worker waits on a question. Answer it to see the next phase appear, then
+review the second worker's approval to finish the run.
+
+Choose **javascript-worker-options** to compare two workers in the same run.
+Their details show their configured profiles and effort levels. The result
+records the local provider's observed settings and the availability of the
+note tool for each worker.
+
+Choose **javascript-worker-telemetry** to open a worker waiting on a note
+approval. Select the worker to see the current tool and usage. After approval,
+its details display the final usage and last tool result.
+
+Choose **javascript-worker-actions** to retry **Collect scope** while
+**Record note** is also waiting for approval. Retry creates a fresh question
+for the new attempt. Skip **Record note** to settle that branch as `null`,
+then answer the replacement question. Open **Attempt history** on
+**Collect scope** to compare its first and second attempts. The panel fetches
+the selected worker's activity through the authorized workflow routes.
+
+Choose **javascript-worker-worktree** to start two workers in separate Git
+checkouts from the demo's fixture repository. Approve the evidence write and
+inspect both workers. The baseline checkout is removed and the evidence
+checkout and branch are retained for review.
+
+Choose **javascript-worker-types** to run two configured roles in parallel.
+The result shows the model profile, reasoning effort, and tools observed by
+each worker. Their roles and settings also appear in worker details.
+
+Choose **javascript-parent-review** and select **javascript-child-review** as
+its JavaScript dependency. With `{"items":["tests","docs"]}` as input, the
+parent calls the child twice and collects two reports. The approval includes
+both scripts. Each child invocation appears as a group in Workflows.
+
+To deploy the bundled example, copy `examples/web/` beside the bundled host and
+build `examples/web/ag-ui-client.js` with `bun build --target=browser --minify`.
+Save that output as `web/ag-ui-client.bundle.js` beside the bundled host to
+serve the SDK from the deployment artifact.
+
+The example uses a temporary workspace by default. Set
+`COMPOSITOR_WEB_STATE=/absolute/path/to/demo-state` to retain the workflow
+journals and templates across restarts. The directory contains separate
+`project` and `home` directories. Set `COMPOSITOR_WEB_PORT=0` for an
+available port. The conversation and demo notes live in memory.
+[Bun loopback example](../examples/web-host.ts).
+
+The [workflows HTTP adapter](../plugins/workflows/README.md#http-integration)
+lets a host authorize workflow operations independently of its chat routes and
+bind those operations to the selected project.
 
 ## Events and extensions
 
@@ -79,66 +334,12 @@ those rectangles. Editor, approval, question, form, placement and history
 controllers have selected implementations with input, rendering, state and
 teardown contracts.
 
-The configured OpenTUI layout adapter supplies optional read-only split-target
-metadata from the same projected/canonical split selection as keyboard changes.
-Its copied geometry comes from the readable layout used for pointer hit testing;
-saved proportions remain separate. The renderer uses it for an Arrange cue and
-receives no mutable tree or persistence authority. Hidden targets carry a reason
-without a fabricated divider. This metadata crosses the native presentation
-protocol as data; the host retains the mutable tree and persistence authority.
-The adapter uses the same readable projection at every width: a split retains
+The host projects the saved tree into readable child rectangles. A split retains
 both children when each can receive at least 24 columns and 6 rows. Insufficient
-areas collapse to their focused branch without mutating the canonical tree or
-saved ratios. Rendering, split cues and pointer hit testing share that geometry;
-compact metadata describes an actual single-frame size fallback, not a width
-threshold or explicit zoom.
-
-Arrange-only Ctrl+arrows select a live directional neighbor from logical
-geometry and reuse canonical edge-drop retiling. Shift+direction keeps center
-swap semantics. Unmeasured or missing neighbors leave the tree unchanged;
-successful retiling retains source focus and clears zoom like a pointer drop.
-
-Configured Main windows separate compositor pane identity, logical conversation
-identity and Core binding generation. Restored session views use guarded
-per-pane ports to the same Core/inbox/editor. The renderer keeps one native
-conversation input/request/editor subtree keyed by logical identity, outside
-the keyed window tiles, and changes its rectangle when another copy takes
-focus. Inactive copies render transcript-only views. Public native scroll state
-is handed off per pane after layout, with cancellation and Core-epoch fencing;
-no SDK private scroll state is used. Core replacement revokes old ports even
-when it resumes the same journal ID. It resets transcript scroll while keeping
-the resident draft/undo and validated editor checkpoint.
-
-The layout admits validated persisted session/Tools/Help descriptors and keeps
-closed identities available without placing them. Host-owned Tools/Help sources
-are separate from plugin surfaces and their operation/placement ownership, so
-plugin reload and Core replacement cannot forget their saved tree positions.
-Creating a view atomically allocates its bounded ID, descriptor and tree; failures
-leave the saved layout unchanged. Only window metadata is persisted.
-
-Window-navigation intent is transient and separate from layout revisions or
-Finder filtering revisions. Explicit navigation invalidates an older operation's
-permission to autofocus; publication, viewport measurement and persistence do
-not create new user intent. The host applies that decision before placement or
-opening can change focus. Trusted service provenance separates retained passive
-publication from a live user operation, while a current signal-bound Finder
-attempt can still receive its requested retained destination. This policy does
-not change plugin lifetimes, command cancellation or the saved tiling tree.
-An admitted native action consumes its mouse-down before invoking the callback.
-Opening or moving a window cannot reinterpret that same click against the new
-layout. Unhandled body, title and separator clicks still reach window selection
-and gestures normally.
-
-OpenTUI input callbacks are bound to a specific Core generation and captured
-capability origin. Each UI operation has one private request FIFO; retained
-background input gets an independent bounded owner. Shared native components
-render approvals, questions, questionnaires and forms while the host admits
-responses against the current source generation and request ID. Trusted service
-scope carries actual plugin-instance lifetime and effective signal outside
-plugin-writable payloads. Unscoped input keeps Main's FIFO; stale scoped input
-cannot fall through to Main. Private inbox binding does not replace the Core's
-global form router. Lifecycle reload emissions explicitly leave expired service
-scope before constructing fresh plugin capabilities.
+space collapses the displayed split towards the focused branch while preserving
+the saved tree and proportions. Pointer hit testing follows the projected
+rectangles. Main conversation copies share one session and editor, with
+individual transcript scroll positions.
 
 Core human callbacks carry a private, immutable producer context generated by the
 actual Core: instance and root lifetime, originating host, inert agent/parent
@@ -150,73 +351,11 @@ render props. Direct immediate-command spawning resolves the normal effective
 tool composition before constructing the child; already-resolved empty tool
 compositions remain empty.
 
-OpenTUI gives each delegated or managed human request its own transient private
-surface and binds it to the producing host's controller registry. These pending
-windows do not occupy the four effectful UI operation slots. Main-generation
-replacement revokes Main's descendant requests, while independent managed roots
-retain their own Core lifetimes and pending surfaces. `BuiltApp.bindHumanRequests`
-commits the current UI channels for managed agents; preparing another Core cannot
-replace that registration. Managed shutdown closes the actual Core before waiting
-for a run blocked on input. Ink forwards the same private source context and
-inherits its current Core form handler while retaining its existing dialog queue.
-Agent management acquires its UI capability through the actual service hook
-chain and retains it in an asynchronous caller scope. Concurrent actions cannot
-replace each other's owner. Only passive worker repaint may fall back to the
-live session-lifetime API after an action finishes; expired foreground focus
-authority is never renewed that way. Archive removes the actual current panes
-instead of reporting success after skipping stale UI cleanup.
-
-Selected OpenTUI approval/question/form requests reuse the same registry leases
-and private FIFOs. The host keeps factory data, results, validators and lifetime
-signals; the renderer receives a distinct validated frame without native request
-defaults or capabilities. Its guarded input and viewport ports address one
-request and Core generation. Input admission captures continuation intent before
-the lease's serialized asynchronous handler runs. Settlement checks the same
-live lease, without granting fresh focus after an await. Failure denies an
-approval, rejects a question or cancels a form with a constant diagnostic;
-controller exception text cannot leak private input into notices or journals.
-Across the wire, relative key/text input may advance to the current revision of
-the exact same lease; a field change also requires the current field identity.
-Mouse coordinates and declared actions still require the exact painted revision.
-Future revisions, old ports, retired leases and unfocused input remain rejected.
-The resident Main editor parks while a selected request owns input. Selected
-editor leases use a separate host adapter because command/file discovery carries
-callable capabilities. The renderer receives only the validated editor view,
-availability and input/admission/scroll receipts. Private UTF-16 checkpoints are
-captured before disposal; serialized input waits for Core ownership rather than
-model completion. Rejected ownership restores the visible draft before later
-queued input; an accepted turn failure never restores it. Lifetime-guarded
-capabilities and captured input-time navigation intent survive neither a Core
-replacement nor a revoked lease.
-
-Selected history uses the per-Core session contribution's app-private presenter;
-it does not serialize a lease, callable data or private frame into the catalog.
-`HooksHost.withPrivateUiInput(owner, signal, run)` admits a loaded trusted owner
-with fresh foreground capabilities and actual invocation origin, outside any
-retained service scope. There is no catalog hook to continue. Input-local async
-storage keeps overlapping old/new APIs distinct, and normal session control
-services and the selected repository remain authoritative. Canonical browse
-commands use the existing UI command route instead of borrowing a model turn.
-
-Placement has a separate capability-bearing adapter over current plugin windows
-and anchors. Both private window adapters serialize inputs, wait abortably for
-the preceding same-window operation and one of four UI slots, and release the
-slot after each input. Hidden windows keep their leases. Host cancellation,
-unload and Core replacement revoke pending work. Actual render bounds and
-completed input receipts protect resident native fields during async updates.
-Resume captures input-time navigation intent; placement checks target/neighbor
-identity again after persistence before applying geometry or requesting focus.
-Session preparation rechecks Core identity, lifetime, caller operation and
-readiness before committing. A cancelled prepared Core is closed without
-replacing the current session; a failed private resume retains its history view.
-Semantic plugin windows whose owner exists in the new Core are detached and
-rebound to fresh content sources, preserving the workspace's canonical tree,
-closed identities and split ratios. Transient requests/controllers are disposed.
-
-Each admitted editor input marks fresh user intent before its asynchronous
-handler runs. Two UI commands therefore cannot share an old continuation's focus
-priority; a slow first result remains passive after a newer command or edit.
-Invalid, stale, hidden or unfocused inputs and viewport updates do not renew it.
+Ink routes questions and approvals to the input dock, using the controller
+registry of the Core that produced the request. `BuiltApp.bindHumanRequests`
+commits the active UI channels for managed agents. Managed shutdown closes the
+producing Core before waiting for a turn blocked on input. Private forms and
+selected controllers retain their own state and disposal paths.
 
 Portable plugin views may include a catalog 0.27 semantic table: labeled columns,
 stable rows, ordinary actions and expandable details. Producers own expansion and
@@ -232,61 +371,39 @@ protocol. The renderer draws and translates input. It does not own agent state
 or execute extension modules. [UI controller contracts](ui-controllers.md) and
 [appearance hooks](ui-theming.md) describe the two extension mechanisms.
 
-The opt-in `--renderer opentui` frontend binds the actual application through
-the negotiated native presentation profile of protocol 0.7. A host-only broker
-serializes conversation snapshots and semantic plugin sources; renderer-local
-adapters reconstruct observable data sources and send identified inputs through
-the same protocol. No host callback, Core object or private lease crosses it. The host
-retains provider/session/permission ownership and the same tiling engine; the
-renderer receives views and revision-checked actions. Explicit UI operations
-own separate abort signals and private form windows, so they can coexist with a
-pending model question. An optional host-owned window-navigation source exposes
-stable Arrange actions and a private, revision-checked window inventory. Native
-input capture commits focus before subsequent keys/paste, while resident editors
-remain mounted. Opening a declared UI route retains navigation ownership until
-its current surface or form is ready; changing selection cancels that opening.
-The deterministic preview omits this capability and keeps its development keys.
-Native input waits only for a protocol admission receipt. Queued keys and paste
-then reach the resident widget selected by the acknowledged host state; Core
-generation changes revoke queued old input. Controller completion remains a
-separate frame acknowledgment and model work does not block navigation.
-The legacy grid OpenTUI client and Ink reuse the same pure protocol grid reducer
-while retaining separate toolkit views. Same-log tests compare the actual painted
-frames, including unflushed diffs. Native replay additionally needs terminal
-input because local draft/undo is not a host snapshot. Wider platform and
-terminal evidence remains part of the migration gates; Ink remains the default.
-
-Ink and OpenTUI share validated per-plugin appearance contribution semantics.
-Valid publications replace one owner and move it to latest field precedence;
-null/unload removes only that owner. OpenTUI receives an immutable, revisioned
-merged partial appearance snapshot and applies its own defaults through React
-context. No plugin function, Core object or private request crosses that source.
-Theme updates retain resident input/controller identities. Publication-sensitive
-Tools visibility stays in the host so ordinary decoration updates cannot replay
-layout intent. Main tool details use exact live call occurrences admitted in the
-current noninteractive Main turn, excluding UI operations and unknown historical
-groups; reused provider IDs cannot promote private historical arguments.
-
-OpenTUI's public render adapter owns stable per-pane sources, including separate
-Main/Tools/Help copies and status. It builds explicit public defaults and calls
-the normal read-only hook chain, then validates the final portable tree. Numeric
-drawable measurements and explicit user scroll receipts enter a bounded cache;
-only current source/viewport/generation results and displayed actions survive.
-The hook's SDK authority is cancelled as soon as its public input becomes
-obsolete, while its cache slot follows the host-owned dispatch lifetime. A
-superseded hook cannot continue the chain or perform SDK effects, and cannot
-admit another painter by returning an early caller-cancellation receipt.
-Producer defaults never come from the previous override. Status defaults are
-host-owned public data; private controller/editor/Finder objects are excluded.
-Tools' local diagnostic aggregate is not a public render input: only positively
-admitted Main tool records enter that projection. Native default-scroll memory
-survives override clamping, while private input owners stay resident.
+Appearance and public render hooks run in AppUI. The host validates the
+contribution or view and renders the resulting cells. The renderer receives
+neither the plugin's implementation nor its private controller data. See
+[appearance and view plugins](ui-theming.md) for defaults, publication precedence
+and invalidation.
 
 Streaming text updates are composed on a 16 ms timer instead of rebuilding the
-Markdown transcript for every provider delta. The catalog's `assistant.text`
+Markdown transcript for every provider delta. Stable Markdown blocks reuse
+their styled rows as an assistant response grows. The formatter reparses the
+whole response after text rewrites or when reference definitions could change
+earlier links. The catalog's `assistant.text`
 precursor is still available to plugins; the UI consumes the subsequent rewritten
-text notification. Input and lifecycle changes draw immediately and flush pending
-text, including turn completion. The Ink renderer enables incremental output.
+text notification. Stream-only redraws update the visible conversation panes
+using the last layout. Input and lifecycle changes draw the frame immediately
+and flush pending text, including turn completion. The console composes only the transcript blocks
+needed for the conversation viewport. Ink memoizes surface rows against their
+grid revisions and enables incremental terminal output. The in-process host
+delivers queued messages in order and Ink notifies React once after applying a
+batch. The wire format remains usable with individual messages.
+The pinned Ink build reuses parsed ANSI text across frames in a bounded cache
+per render root. Layout, clipping, and cursor placement are computed from the
+current frame. The patch is applied by the workspace's npm install lifecycle
+and included in the compiled CLI.
+The incremental writer skips runs of unchanged rows with one cursor movement.
+Within equal-width ASCII rows with supported SGR styles, it compares cells and
+uses changed spans when they are shorter to transmit. Wide graphemes, unknown
+controls, and lines reaching the right margin use Ink's original line update.
+AppUI reuses painted cells for stable rows at the same pane width and theme.
+If a text-only surface has the same cell rows, AppUI skips its render message
+while keeping current mouse hit targets. Fresh connections and viewport
+changes repaint the affected surfaces.
+The renderer compares layout and cell fields directly. A native raster reserves
+its cell rectangle during comparison, and the state copies only changed rows.
 Native composer images reserve their cell rectangle without also decoding a
 portable text-art copy or serializing the RGBA payload into an unused input-view
 cache key. The portable image path remains available to its other consumers.

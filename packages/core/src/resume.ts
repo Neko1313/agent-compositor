@@ -1,7 +1,38 @@
 import type { ChatMessage, ChatToolCall } from "./provider.js";
 import type { SessionEvent } from "@agent-compositor/session";
+import { validateToolImages } from '@agent-compositor/tools';
 import {modelToolText} from './tool-text.js';
-import {toolObservationMetadata} from './compaction-evidence.js';
+import {applyToolHookRewrite,applyToolResultProjection,toolObservationMetadata} from './compaction-evidence.js';
+
+/** A completed batch may journal checks and results in scheduler order. Restore its assistant call group. */
+function restoreToolBatch(messages: ChatMessage[], callIds: string[]) {
+  if (callIds.length < 2) return;
+  const ids = new Set(callIds);
+  const calls = new Map<string, ChatToolCall>();
+  const results: ChatMessage[] = [];
+  let start = messages.length;
+  let assistant: ChatMessage | undefined;
+  while (start > 0) {
+    const message = messages[start-1];
+    if (message.role === 'tool' && message.toolCallId && ids.has(message.toolCallId)) {
+      results.unshift(message);
+    } else if (message.role === 'assistant' && message.toolCalls?.length &&
+               message.toolCalls.every(call => ids.has(call.id) && !calls.has(call.id))) {
+      if (assistant?.content || assistant?.metadata) return;
+      for (const call of message.toolCalls) calls.set(call.id, call);
+      assistant = message;
+    } else {
+      return;
+    }
+    start--;
+    if (calls.size === ids.size && results.length === ids.size && assistant) {
+      if (new Set(results.map(result => result.toolCallId)).size !== ids.size) return;
+      const restored = { ...assistant, toolCalls: callIds.map(id => calls.get(id)!) };
+      messages.splice(start, messages.length-start, restored, ...results);
+      return;
+    }
+  }
+}
 
 /**
  * Replay a persisted session's event roll back into a model-ready message
@@ -25,6 +56,7 @@ export function replayTranscript(
   systemPrompt?: string
 ): ChatMessage[] {
   const messages: ChatMessage[] = [];
+  const toolBatches = new Map<string, Map<string, ChatMessage>>();
   if (systemPrompt) messages.push({ role: "system", content: systemPrompt });
 
   let pendingText = "";
@@ -58,6 +90,7 @@ export function replayTranscript(
     if(typeof event.operationId==='string' && ['tool.call','tool.result'].includes(event.type))continue;
     switch (event.type) {
       case "context.restored": {
+        toolBatches.clear();
         resetPreparation();
         if (Array.isArray(event.messages))
           messages.splice(
@@ -116,6 +149,7 @@ export function replayTranscript(
         break;
       case 'turn.complete':
       case 'turn.failed': {
+        toolBatches.clear();
         // A preparation failure leaves an audit record but never adds a live user message.
         const rejected = event.type === 'turn.failed' && typeof event.turnId === 'string' && unpreparedTurns.get(event.turnId);
         if (rejected) messages.splice(messages.lastIndexOf(rejected), 1);
@@ -166,8 +200,10 @@ export function replayTranscript(
         flushAssistant(); // assistant (text + calls) precedes its tool results
         batchClosed = true;
         const ok = event.ok === true;
-        messages.push({
+        const images = ok ? validateToolImages(event.toolImages) : undefined;
+        const result:ChatMessage={
           role: "tool",
+          ...(images ? { images } : {}),
           ...(['read','write','edit','exec'].includes(String(event.tool))?{metadata:{compositorToolResult:toolObservationMetadata(String(event.tool),ok,event.output)}}:{}),
           toolCallId:
             typeof event.callId === "string"
@@ -177,10 +213,47 @@ export function replayTranscript(
           content: ok
             ? typeof event.modelText==='string'&&event.modelText.length>0?modelToolText(event.output,event.modelText):safeStringify(event.output)
             : `error: ${String(event.error ?? "unknown")}`,
-        });
+        };
+        if(ok&&typeof event.hookModelText==='string')
+          applyToolHookRewrite(result,modelToolText(undefined,event.hookModelText),event.hookModelObservation);
+        messages.push(result);
+        if(ok&&typeof event.modelBatchId==='string'&&typeof event.callId==='string'){
+          const batch=toolBatches.get(event.modelBatchId)??new Map<string,ChatMessage>();
+          batch.set(event.callId,result);
+          toolBatches.set(event.modelBatchId,batch);
+        }
+        break;
+      }
+      case 'tool.batch.projected': {
+        if(typeof event.batchId!=='string')break;
+        const batch=toolBatches.get(event.batchId);
+        toolBatches.delete(event.batchId);
+        if(!batch||!Array.isArray(event.replacements))break;
+        for(const replacement of event.replacements){
+          if(typeof replacement?.callId!=='string'||typeof replacement.content!=='string')continue;
+          const result=batch.get(replacement.callId);
+          if(result)applyToolResultProjection(result,modelToolText(undefined,replacement.content),replacement.observation);
+        }
+        break;
+      }
+      case 'tool.batch.context': {
+        flushAssistant();
+        if (Array.isArray(event.callIds) && event.callIds.every(id => typeof id === 'string'))
+          restoreToolBatch(messages, event.callIds);
+        if (typeof event.content === 'string' && event.content) {
+          messages.push({role: 'user', origin: 'harness', content: event.content});
+        }
+        break;
+      }
+      case 'turn.stop.continued': {
+        if(typeof event.content==='string' && event.content){
+          flushAssistant();
+          messages.push({role:'user',origin:'harness',content:event.content});
+        }
         break;
       }
       case "context.compacted": {
+        toolBatches.clear();
         resetPreparation();
         if (Array.isArray(event.messages)) {
           messages.splice(

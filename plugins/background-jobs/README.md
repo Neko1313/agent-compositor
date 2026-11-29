@@ -35,6 +35,31 @@ the older v0.4.0 distribution needs a host update as well as the new plugin.
 Like other filesystem plugins, this package starts inactive. Existing `exec`
 background execution remains available independently of this plugin.
 
+## Scheduled prompts
+
+In terminal or AG-UI chat, type `/loop 5m Summarize new fixture notes` to
+schedule a prompt for this conversation. Use `/loop list` to see upcoming
+firings and `/loop cancel <id>` to cancel a schedule. Minute intervals divide
+60 and hour intervals divide 24. Firings align with the local clock, and the
+reported next-run timestamp is in UTC.
+
+The `scheduled_tasks` tool also accepts `{"action":"create","cron":"0 9 * * 1-5",
+"prompt":"Summarize the local notes"}`. Cron uses five numeric fields in host
+local time, including lists, ranges and steps. Set `recurring: false` for one
+firing. The tool also accepts `{"action":"list"}` and
+`{"action":"delete","id":"<id>"}`. Creation and cancellation follow ordinary
+tool permissions. A wait uses no model requests. At most one firing per
+schedule waits in the agent queue, and queued user input takes priority.
+Cancelling a schedule removes any pending prompt for its ID. An already
+running turn finishes under the current permissions and budgets.
+
+Each conversation can hold up to 50 schedules. Recurring schedules expire
+after 30 days. The host must stay running for a firing to occur. Resuming the
+same conversation restores future schedules and skips missed firings. A
+one-shot is consumed when it goes to the queue. In the configured web host,
+scheduled replies are available when chat history is reloaded.
+Scheduling requires the host contracts from event catalog 0.34.0.
+
 ## Subscriptions
 
 The `background_jobs` tool manages subscriptions; it does not spawn commands or

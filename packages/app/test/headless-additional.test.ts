@@ -68,6 +68,19 @@ it.each(['text', 'json', 'stream-json'] as const)('keeps handled host commands s
   } else expect(output).toBe('\n');
 });
 
+it.each(['text','json','stream-json'] as const)('returns an explicit hook block as unsuccessful in %s', async format => {
+  const provider = new ScriptedProvider([]);
+  const core = resumedCore(provider);
+  core.host.registerPlugin({name:'prompt-policy',version:'1.0.0',trust:'trusted'}, {
+    'prompt.submit':()=>({block:'Choose a different command.'}),
+  });
+  const {code, output, result} = await run(core,format);
+  expect(code).toBe(1);
+  expect(provider.requests).toHaveLength(0);
+  if (result) expect(result).toMatchObject({type:'result',response:'',error:'Choose a different command.'});
+  else expect(output).toBe('\nError: Choose a different command.\n');
+});
+
 it('uses completed turn text even when a custom strategy does not stream it', async () => {
   const core = resumedCore(new ScriptedProvider([]));
   core.host.registerPlugin({ name: 'final-only-strategy', version: '1.0.0', trust: 'trusted' }, {

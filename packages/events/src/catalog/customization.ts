@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { defineEvent } from "../define.js";
+import { compactionFocus, compactionTrigger } from "./core-context.js";
 
 const value = [{kind:"value",summary:"Selected implementation result",schema:z.object({value:z.unknown().optional()})},
   {kind:"deny",summary:"Refuse the operation",schema:z.object({deny:z.string()})}];
@@ -18,9 +19,9 @@ export const contextPrepare = service("service.context.prepare", "Prepare user i
 export const contextManage = service("service.context.manage", "Run a replaceable context-pressure strategy before a model step.",
   z.object({context:z.unknown()}));
 export const contextCompact = service("service.context.compact", "Replace conversation compaction using the public turn context.",
-  z.object({context:z.unknown(),reason:z.string().optional()}));
+  z.object({context:z.unknown(),reason:z.string().optional(),trigger:compactionTrigger.optional(),focus:compactionFocus.optional()}));
 export const agentCompact = service("service.agent.compact", "Request compaction through the shared context service.",
-  z.object({plugin:z.string().optional(),reason:z.string().optional()}));
+  z.object({plugin:z.string().optional(),reason:z.string().optional(),focus:compactionFocus.optional()}));
 export const agentClear = service("service.agent.clear", "Clear the active conversation through an interceptable service.",
   z.object({plugin:z.string().optional()}));
 export const authStatus = service("service.auth.status", "Read the selected authentication implementation's status.",

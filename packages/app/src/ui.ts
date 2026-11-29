@@ -1,8 +1,10 @@
 import {recoveryCommand,recoverySummary} from './recovered-inputs.js';
 import {randomUUID} from 'node:crypto';
 import { activeReference } from "./project-context.js";
-import {isCompactionEvidence} from '@agent-compositor/core';
+import {isCompactionEvidence,isPostToolHookContext,isStopHookContext} from '@agent-compositor/core';
 import { ControllerDialog } from "./controller-dialog.js";
+import { BackgroundTaskRequests } from './background-task-requests.js';
+import { pluginReloadBusy } from './plugin-services.js';
 import { type UiControllerFactory, UiControllerLease, type UiControllerInput, type UiControllerView, type UiEditorState, type UiEditorIntent } from "@agent-compositor/hooks";
 import { ApprovalDialog } from "./approval.js";
 import type { UserQuestionAnswer } from "@agent-compositor/events";
@@ -31,6 +33,7 @@ import type {
 } from "@agent-compositor/core";
 import {
   surfacePlacementSchema,
+  toolProgressSchema,
   uiTextViewSchema,
 } from "@agent-compositor/events";
 import {
@@ -38,27 +41,32 @@ import {
   appearanceFrom,
   isLightBackground,
   gridFrom,
+  PaintedSurfaceRows,
   viewRows,
   rowActions,
   actionAt,
   rasterForView,
   textRows,
   transcriptRows,
+  transcriptViewport,
   wrap,
   type Row,
   type TranscriptBlock,
 } from "./presentation.js";
 import { QuestionDialog, type QuestionRequest } from "./question.js";
+import { MainDraftSession } from "./main-draft-session.js";
+import type { MainDraftStore } from "./main-drafts.js";
 
 import {
   previousGraphemeBoundary as previousDraftBoundary,
   nextGraphemeBoundary as nextDraftBoundary,
 } from "./text-edit.js";
 
-type MouseInput = Extract<
-  Extract<WireMessage, { type: "input" }>["data"],
-  { kind: "mouse" }
->;
+type InputMessage = Extract<WireMessage, { type: "input" }>;
+type MouseInput = Extract<InputMessage["data"], { kind: "mouse" }>;
+type DraftEvents = Parameters<MainDraftSession['load']>[0];
+const maxMainDraftLength=64_000;
+const maxMainDraftTypeaheadEvents=1024;
 export interface AppCommand {
   name:string;description:string;usage?:string;
   execution?:'immediate';
@@ -79,6 +87,8 @@ type Drag =
       workspace?: number;
     };
 
+type WindowPaintFrame = { surface: string; width: number; height: number };
+
 /** Core-side controller. Renderers see only versioned wire messages. */
 export class AppUI {
   core: AgentCore;
@@ -90,8 +100,10 @@ export class AppUI {
   private terminalBackground?: readonly [number,number,number];
   private viewCache = new Map<string, { key: string; rows?: Row[]; view?: UiTextView }>();
   private hitRows = new Map<string, Row[]>();
+  private paintedSurfaces = new Map<string, { rows: PaintedSurfaceRows; grid?: ReturnType<PaintedSurfaceRows['paint']>; hasRaster: boolean }>();
   private savedLayout = "";
   private pendingTextDraw?: ReturnType<typeof setTimeout>;
+  private conversationFrames: WindowPaintFrame[] = [];
   private pendingOperationDraw?: ReturnType<typeof setTimeout>;
   private reportedFocus = "";
   private activeAgentPane?: string;
@@ -101,6 +113,17 @@ export class AppUI {
   private loadingFiles = false;
   private draft = "";
   private cursor = 0;
+  private mainDraft?: MainDraftSession;
+  private mainDraftWrite?: Promise<void>;
+  private mainDraftAdmission?: Promise<void>;
+  private mainDraftRestoreFailed = false;
+  private mainDraftAcceptedMarker = false;
+  private mainDraftFailedText?: string;
+  private mainDraftRemembered?: UiEditorState;
+  private mainDraftVariant = -1;
+  private mainDraftTypeahead: InputMessage[] = [];
+  private mainDraftTypeaheadLength = 0;
+  private mainDraftTypeaheadFull = false;
   private history: string[] = [];
   private historyIndex = -1;
   private historyDraft = "";
@@ -138,6 +161,7 @@ export class AppUI {
   >([
     ["session", { title: "Conversation", kind: "session" }],
     ["tools", { title: "Tools", kind: "tools" }],
+    ["plan-tasks", { title: "Plan tasks", kind: "plan-tasks" }],
   ]);
   private viewInputs = new Map<string, {id:string;value:string}>();
   private viewChangeTails = new Map<string,Promise<void>>();
@@ -158,6 +182,11 @@ export class AppUI {
   private controllerBypass=false;
   private editorCapture?:UiControllerLease;
   private readonly uiLifetime=new AbortController();
+  private taskRequestLifetime = new AbortController();
+  private readonly backgroundTaskRequests = new BackgroundTaskRequests((id, kind) => {
+    const task = this.core.listBackgroundTasks().find(task => task.id === id);
+    if (task) this.taskRequestNotice(`${task.label} requested ${kind}. Use /tasks review to see pending requests.`);
+  });
   private lastMouse?: MouseInput;
   private hoveredTitle?: string;
   private pointerSupported = false;
@@ -165,7 +194,10 @@ export class AppUI {
   private contextIndicator = "";
   private status = "Ready";
   private pendingReload = false;
-  private reloading = false;
+  private pluginReload?: Promise<void>;
+  private reloadRetry?: ReturnType<typeof setTimeout>;
+  private unsubscribePluginChanges?: () => void;
+  private pluginManagementRevision = 0;
   private inputTitle = "Message";
   private statusNavigationRows = 1;
   private statusButtons: {label: string; command: string; start: number; end: number}[] = [];
@@ -223,15 +255,22 @@ export class AppUI {
       files?: (prefix?:string) => Promise<string[]>;
       saveLayout?: (layout: unknown) => Promise<void>;
       bindHumanRequests?: import('./build.js').BuiltApp['bindHumanRequests'];
+      onPluginChanges?: import('./build.js').BuiltApp['onPluginChanges'];
+      mainDraft?: {
+        store: MainDraftStore;
+        events: (core: AgentCore) => Promise<DraftEvents>;
+      };
     } = {}
   ) {
-    this.core = createCore(
-      (req, source) => this.requestApproval(req, source),
-      (req, source) => this.askUser(req, source)
-    );
+    this.core = createCore(this.receiveApproval, this.receiveQuestion);
+    this.unsubscribePluginChanges = panelOptions.onPluginChanges?.(() => {
+      this.pendingReload = true;
+      this.schedulePluginReload();
+      this.draw();
+    });
     this.transcript = this.core
       .getMessages()
-      .filter((m) => (m.role === "user" || m.role === "assistant")&&!isCompactionEvidence(m))
+      .filter((m) => (m.role === "user" || m.role === "assistant")&&!isCompactionEvidence(m)&&!isPostToolHookContext(m)&&!isStopHookContext(m))
       .map((m) => ({
         kind: m.role === "user" ? "user" : "assistant",
         text: m.content,
@@ -242,6 +281,7 @@ export class AppUI {
     this.windows.focused = "tools";
     this.windows.close();
     this.windows.focused = "input";
+    this.refreshPlanTasks();
     this.unsubscribe = this.core.subscribe((event) => this.event(event));
     this.bindForms();
     this.bindControllers();
@@ -258,6 +298,7 @@ export class AppUI {
   private bindControllers():void {
     this.controllerUnsubscribe?.();
     const replace=()=>{
+      const wasDefault=this.editor?.isDefault;
       const state=this.editorSnapshot();this.editor?.dispose();this.draft=state.text;this.cursor=state.cursor;
       const fallback:UiControllerFactory=()=>({
         snapshot:()=>({text:this.draft,cursor:this.cursor}),
@@ -284,6 +325,13 @@ export class AppUI {
           render:()=>({lines:[{text:'Selected editor is unavailable',tone:'danger'}]}),
           handle:input=>input.kind==='key'&&input.key==='c'&&input.modifiers?.includes('ctrl')?{type:'interrupt'}:undefined,
         }),{kind:'editor',data:null,state},this.uiLifetime.signal,()=>this.draw(),(_owner,fn)=>fn());
+      }
+      if(this.mainDraft&&wasDefault&&!this.editor.isDefault)this.mainDraftRemembered=state;
+      if(this.mainDraft&&wasDefault===false&&this.editor.isDefault){
+        if(this.mainDraftRemembered){
+          this.draft=this.mainDraftRemembered.text;this.cursor=this.mainDraftRemembered.cursor;
+          this.mainDraftRemembered=undefined;
+        }else this.restoreMainDraftText(this.mainDraft);
       }
     };
     replace();this.controllerUnsubscribe=this.core.host.controllers.subscribe(kinds=>{if(kinds.includes('editor')){replace();this.draw();}});
@@ -329,38 +377,91 @@ export class AppUI {
   }
   /** Host management does not enter the model prompt queue or borrow its tool turn. */
   private managementCommand(text:string):boolean {
-    const command=text.trim().split(/\s+/)[0];
-    if(command==='/windows'){
+    const action=this.managementAction(text);
+    if(!action)return false;
+    action();return true;
+  }
+  private managementAction(text:string):(()=>void)|undefined {
+    const [command, action, ...args]=text.trim().split(/\s+/);
+    if(command==='/tasks'&&action==='review'&&this.panelOptions.bindHumanRequests) return ()=>this.reviewTaskRequests(args);
+    if(command==='/plan-tasks') return ()=>{
+      if (action) return this.taskRequestNotice('Usage: /plan-tasks');
+      this.refreshPlanTasks();
+      const workspace = this.windows.workspaceOf('plan-tasks');
+      if (workspace !== undefined && workspace !== this.windows.workspace) this.windows.switchTo(workspace);
+      this.windows.fullscreen = false;
+      this.windows.place('plan-tasks',{site:'status-bar',size:.36,relativeTo:'session',focus:false});
+      this.draw();
+    };
+    if(command==='/windows')return ()=>{
       if(text.trim()===command)this.openWindowPicker();
       else {this.transcript.push({kind:'notice',text:'Usage: /windows'});this.draw();}
-      return true;
-    }
-    if(command==='/reload'&&this.reload){
+    };
+    if(command==='/reload'&&this.reload)return ()=>{
       this.pendingReload=true;
-      if(this.core.getState()==='running')this.transcript.push({kind:'notice',text:'Plugin changes queued. They will apply when the agent and queued prompts finish.'});
-      this.applyPendingReload();return true;
-    }
-    if(command==='/recover'){const owner=this.core;this.track(recoveryCommand(owner,text).then(result=>{if(this.core===owner&&!this.closed){this.transcript.push({kind:'notice',text:result});this.draw();}},error=>{if(this.core===owner&&!this.closed){this.transcript.push({kind:'notice',text:String(error),tone:'danger'});this.draw();}}));return true;}
-    if(command==='/placement'){this.openPanel();return true;}
-    if(command==='/chat'){
-      if(text.trim()!==command){this.transcript.push({kind:'notice',text:'Usage: /chat'});this.draw();return true;}
-      this.openConversation();return true;
-    }
+      if(this.core.getState()==='running')this.transcript.push({kind:'notice',text:'Plugin changes queued. They will apply when running work finishes.'});
+      this.applyPendingReload();
+    };
+    if(command==='/recover')return ()=>{const owner=this.core;this.track(recoveryCommand(owner,text).then(result=>{if(this.core===owner&&!this.closed){this.transcript.push({kind:'notice',text:result});this.draw();}},error=>{if(this.core===owner&&!this.closed){this.transcript.push({kind:'notice',text:String(error),tone:'danger'});this.draw();}}));};
+    if(command==='/placement')return ()=>this.openPanel();
+    if(command==='/chat')return ()=>{
+      if(text.trim()!==command){this.transcript.push({kind:'notice',text:'Usage: /chat'});this.draw();return;}
+      this.openConversation();
+    };
+    const opensExtensions = command === '/plugins' || command === '/extensions' || (command === '/plugin' && !action);
     const registered=this.commandList().find(entry=>entry.name===command);
-    if(registered?.execution==='immediate'){
+    if (command === '/advisor' && !action && registered?.plugin === 'advisor' && registered.ui)
+      return () => this.openManagement(registered.ui!.site, 'command:/advisor');
+    if(!opensExtensions&&registered?.execution==='immediate')return ()=>{
       if(registered.plugin)for(const [id,owner]of this.closedPluginWindows)if(owner===registered.plugin)this.closedPluginWindows.delete(id);
-      this.track(this.core.invokeCommand(text).then(()=>{}));return true;
+      this.track(this.core.invokeCommand(text).then(()=>{}));
+    };
+    if(['/settings','/models','/providers'].includes(command))return ()=>this.openManagement('plugin-model-selector-models','settings');
+    const owner=opensExtensions?'extension-manager-extensions':command==='/marketplace'?'marketplace-manager-marketplaces':undefined;
+    if(!owner)return registered?.ui?()=>this.openManagement(registered.ui!.site,'command:'+text.trim()):undefined;
+    return ()=>{
+      for(const id of ['plugin-extension-manager-extensions','plugin-marketplace-manager-marketplaces'])if(id!=='plugin-'+owner)this.windows.forget(id);
+      this.openManagement('plugin-'+owner,'command:'+(opensExtensions&&command!=='/extensions'?'/extensions':text));
+    };
+  }
+  private taskRequestNotice(text: string): void {
+    this.transcript.push({ kind: 'notice', text });
+    this.draw();
+  }
+  private refreshPlanTasks(): void {
+    const tasks = this.core.listPlanTasks();
+    const completed = tasks.filter(task=>task.status==='completed').length;
+    const labels = {pending:'Pending',in_progress:'In progress',completed:'Completed'};
+    const lines: UiTextView['lines'] = [{text:tasks.length ? `${completed}/${tasks.length} completed` : 'No plan tasks yet.',tone:'muted'}];
+    for (const task of tasks.slice(0,1998)) {
+      const subject = clean(task.subject).replace(/\s+/gu,' ');
+      const blockers = task.blockedBy.length ? ' · blocked by '+task.blockedBy.map(id=>'#'+id).join(', ') : '';
+      const text = `#${task.id} ${subject} · ${labels[task.status]}${blockers}`;
+      lines.push({text:text.slice(0,1500),tone:task.status==='completed'?'success':task.status==='in_progress'?'accent':'text'});
     }
-    if(['/settings','/models','/providers'].includes(command)){this.openManagement('plugin-model-selector-models','settings');return true;}
-    const owner=command==='/plugins'||command==='/extensions'?'extension-manager-extensions':command==='/marketplace'?'marketplace-manager-marketplaces':undefined;
-    if(!owner){
-      const route=this.commandList().find(entry=>entry.name===command)?.ui;
-      if(!route)return false;
-      this.openManagement(route.site,'command:'+text.trim());return true;
+    if (tasks.length > 1998) lines.push({text:`${tasks.length-1998} more tasks`,tone:'muted'});
+    this.panes.get('plan-tasks')!.view = {lines,scrollKeys:'host'};
+    this.viewCache.delete('plan-tasks');
+  }
+  private reviewTaskRequests(args: string[]): void {
+    const tasks = this.core.listBackgroundTasks();
+    if (args.length === 0) {
+      const waiting = tasks.flatMap(({id, label}) => {
+        const count = this.backgroundTaskRequests.pending(id);
+        return count ? [`${label} · ${count} pending · /tasks review ${id}`] : [];
+      });
+      this.taskRequestNotice(waiting.join('\n') || 'No background task requests in this session.');
+      return;
     }
-    for(const id of ['plugin-extension-manager-extensions','plugin-marketplace-manager-marketplaces'])if(id!=='plugin-'+owner)this.windows.forget(id);
-    this.openManagement('plugin-'+owner,'command:'+(command==='/plugins'?'/extensions':text));
-    return true;
+    if (args.length !== 1) return this.taskRequestNotice('Usage: /tasks review [id]');
+    if (this.form || this.approval || this.question) return this.taskRequestNotice('Finish the current request before reviewing another.');
+    const task = tasks.find(({id}) => id === args[0]);
+    if (!task || !this.backgroundTaskRequests.pending(task.id)) return this.taskRequestNotice('This task has no pending requests.');
+    this.windowMode = false;
+    this.windowPicker = undefined;
+    this.windows.focused = 'input';
+    this.transcript.push({ kind: 'notice', text: `Reviewing request from ${task.label}.` });
+    this.backgroundTaskRequests.review(task.id);
   }
   private openManagement(site:string,key:string):void {
     this.track(this.press(site,key).then(()=>{
@@ -561,6 +662,13 @@ export class AppUI {
     }));
   }
   private async press(site:string,key:string):Promise<void> {
+    const manager=['plugin-extension-manager-extensions','plugin-marketplace-manager-marketplaces','plugin-setup-guide-setup'].includes(site);
+    if (manager) {
+      this.pluginManagementRevision++;
+      const owner = this.core;
+      if (this.pluginReload) await this.pluginReload.catch(() => {});
+      if (this.closed || this.core !== owner) return;
+    }
     const recovery=this.viewRecovery.get(site);
     if(recovery&&recovery.core===this.core&&this.pluginWindows.get(site)?.plugin===recovery.owner&&(key===recovery.restore||key===recovery.discard)){
       if(recovery.pending)return;
@@ -580,14 +688,13 @@ export class AppUI {
     }
     if(recovery&&recovery.core===this.core&&this.pluginWindows.get(site)?.plugin===recovery.owner&&this.panes.get(site)?.view?.input?.submitAction===key){this.status='Resolve queued input first';this.draw();return;}
     if(this.viewRecovery.size>=256&&this.panes.get(site)?.view?.input?.submitAction===key){this.status='Resolve retained input before submitting more';this.draw();return;}
-    const manager=['plugin-extension-manager-extensions','plugin-marketplace-manager-marketplaces','plugin-setup-guide-setup'].includes(site);
     if(manager&&key.startsWith('navigate:')){
       const target=key.slice(9);
       if(['extensions','marketplace','reload','placement','settings'].includes(target))this.managementCommand('/'+target);
       return;
     }
     // Result views keep the original surface, but management belongs to Extensions.
-    if(manager&&(key.startsWith('manage:')||key==='updates')){
+    if(manager&&(key.startsWith('manage:')||key.startsWith('enable-installed:')||key==='updates')){
       if(site!=='plugin-extension-manager-extensions')this.windows.forget(site);
       site='plugin-extension-manager-extensions';
     }
@@ -603,12 +710,39 @@ export class AppUI {
       if(!controller.signal.aborted&&result.faults.length)throw Error('Plugin action failed: '+JSON.stringify(result.faults));
     }finally{actions.delete(controller);if(!actions.size&&this.viewActions.get(site)===actions)this.viewActions.delete(site);if(!this.closed)this.draw();}
   }
-  private applyPendingReload():void {
-    if(!this.pendingReload||this.reloading||this.closed||this.form||this.core.getState()==='running'||this.core.hasActiveOperations||!this.reload)return;
-    this.pendingReload=false;this.reloading=true;
-    this.track(this.core.host.withoutServiceScope(()=>this.reload!(this.core)).then(text=>{
-      this.transcript.push({kind:'notice',text});this.viewCache.clear();
-    }).finally(()=>{this.reloading=false;this.draw();}));
+  private schedulePluginReload(): void {
+    if (this.reloadRetry || this.closed || !this.reload) return;
+    this.reloadRetry = setTimeout(() => {
+      this.reloadRetry = undefined;
+      this.applyPendingReload();
+    }, 250);
+    this.reloadRetry.unref?.();
+  }
+  private applyPendingReload(): void {
+    if (!this.pendingReload || this.pluginReload || this.reloadRetry || this.closed || !this.reload) return;
+    if (this.form || this.viewActions.size || this.core.getState() === 'running' || this.core.hasActiveOperations) {
+      this.schedulePluginReload();
+      return;
+    }
+    const owner = this.core;
+    const extensionsSite = 'plugin-extension-manager-extensions';
+    const refreshExtensions = this.windows.focused === extensionsSite;
+    const revision = this.pluginManagementRevision;
+    this.pendingReload = false;
+    this.pluginReload = owner.host.withoutServiceScope(() => this.reload!(owner)).then(async text => {
+      if (text === pluginReloadBusy) {
+        this.pendingReload = true;
+        this.schedulePluginReload();
+      } else {
+        this.transcript.push({kind:'notice',text,tone:text.includes(' Errors: ')?'warning':undefined});
+        this.viewCache.clear();
+        if (refreshExtensions && !this.closed && owner === this.core && revision === this.pluginManagementRevision) {
+          await owner.host.emit('ui.press',{site:extensionsSite,key:'command:/extensions list'},this.uiLifetime.signal);
+        }
+      }
+    }).finally(() => { this.pluginReload = undefined; this.draw(); });
+    this.track(this.pluginReload);
+    this.draw();
   }
   private formResult(request:UiForm,value:unknown):UiFormResult|null {
     try { return validateUiFormResult(request, value); }
@@ -617,13 +751,23 @@ export class AppUI {
   private bindForms(): void {
     this.formUnsubscribe?.();
     this.humanRequestsUnsubscribe?.();
-    const form:NonNullable<Parameters<AgentCore['setHumanFormHandler']>[0]> = (_plugin, request, signal, source) => this.requestForm(request,signal,source);
+    const form:NonNullable<Parameters<AgentCore['setHumanFormHandler']>[0]> = (_plugin, request, signal, source) =>
+      source.backgroundHuman ? this.backgroundTaskRequests.request(source, 'a form', signal => this.requestForm(request,signal,source), () => null)
+        : this.requestForm(request,signal,source);
     this.formUnsubscribe = this.core.setHumanFormHandler(form);
     this.humanRequestsUnsubscribe = this.panelOptions.bindHumanRequests?.({
-      approve:(request,source)=>this.requestApproval(request,source),
-      ask:(request,source)=>this.askUser(request,source),form,
+      approve: this.receiveApproval, ask: this.receiveQuestion, form,
+      onBackgroundHumanOwner: context => this.backgroundTaskRequests.owner(this.core, this.taskRequestLifetime.signal, context),
     });
   }
+  private receiveApproval: NonNullable<AgentCoreOptions['onApproval']> = (request, source) => source?.backgroundHuman
+    ? this.backgroundTaskRequests.request(source, 'an approval', signal => this.requestApproval({...request, signal},source), () => false)
+    : this.requestApproval(request, source);
+  private receiveQuestion: NonNullable<AgentCoreOptions['onAsk']> = (request, source) => source?.backgroundHuman
+    ? this.backgroundTaskRequests.request(source, 'a question', signal => this.askUser({...request, signal},source), () => {
+      throw Error('Background task question cancelled');
+    })
+    : this.askUser(request, source);
   private requestForm(request:UiForm, signal:AbortSignal, source?:CoreHumanRequestContext):Promise<UiFormResult|null> {
       if (this.closed || signal.aborted) return Promise.resolve(null);
       if (this.form) return Promise.reject(new Error('Close the current form first'));
@@ -654,6 +798,8 @@ export class AppUI {
   }
   connect(sink: (message: WireMessage) => void): void {
     this.sink = sink;
+    this.paintedSurfaces.clear();
+    this.conversationFrames = [];
     sink(this.greeting);
   }
   resize(columns: number, rows: number): void {
@@ -721,6 +867,25 @@ export class AppUI {
       block.text += event.delta;
     } else {
       const { input, event: name } = event;
+      if (name === 'plan.tasks.updated') {
+        this.refreshPlanTasks();
+        if (this.windows.ids().includes('plan-tasks')) this.draw();
+        return;
+      }
+      if (name === 'tool.progress') {
+        const parsed = toolProgressSchema.safeParse(input);
+        if (!parsed.success) return;
+        const { turnId, callId, tool, progress, total, message } = parsed.data;
+        const block = this.runningToolBlock(callId, tool, turnId);
+        if (!block) return;
+        const amount = total !== undefined && total > 0 ? `${progress} / ${total}` : String(progress);
+        const status = message ? `${message} · ${amount}` : amount;
+        if (block.progress !== status) {
+          block.progress = status;
+          this.scheduleConversationDraw();
+        }
+        return;
+      }
       if (name === "ui.inputTarget") {
         if(typeof input.surface==='string')this.closedPluginWindows.delete(input.surface);
         this.activeAgentPane =
@@ -745,12 +910,14 @@ export class AppUI {
       if (name === "context.pressure") this.contextIndicator = ` · ctx ${Math.round(Number(input.pressure)*100)}%/${Math.round(Number(input.contextWindow)/1024)}k${input.source==='fallback'?' ~':''}`;
       if (name === "context.restored" && Array.isArray(input.messages))
         this.transcript = input.messages
-          .filter((m: any) => (m.role === "user" || m.role === "assistant")&&!isCompactionEvidence(m))
+          .filter((m: any) => (m.role === "user" || m.role === "assistant")&&!isCompactionEvidence(m)&&!isPostToolHookContext(m)&&!isStopHookContext(m))
           .map((m: any) => ({
             kind: m.role === "user" ? "user" : "assistant",
             text: m.content,
           }));
       if (name === "ui.invalidate") this.viewCache.clear();
+      if (name === 'session.draft.available' && input.sessionId === this.core.sessionId)
+        this.track(this.offerInitialUserMessage());
       if (name === "subagent.start")
         this.transcript.push({
           kind: "notice",
@@ -778,6 +945,10 @@ export class AppUI {
         });
       if (name === "turn.start") {
         this.status = "Working";
+      }
+      if (name === 'prompt.blocked') {
+        this.status = 'Prompt blocked';
+        this.transcript.push({kind:'notice', tone:'warning', text:String(input.reason)});
       }
       if (name === "ui.appearance" || name === "ui.pluginRemoved") {
         const scope = this.core.host.currentServiceScope;
@@ -903,27 +1074,30 @@ export class AppUI {
           kind: "tool",
           tool: String(input.tool),
           callId: typeof input.callId==='string'?input.callId:undefined,
+          turnId: typeof input.turnId === 'string' ? input.turnId : undefined,
           args: JSON.stringify(input.input),
           state: "running",
           text: String(args?.path ?? args?.command ?? "running"),
         });
       }
       if (name === "tool.result") {
-        const block = [...this.transcript]
-          .reverse()
-          .find(
-            (b) =>
-              b.kind === "tool" &&
-              (typeof input.callId==='string'?b.callId===input.callId:b.tool===input.tool) &&
-              b.state === "running"
-          );
+        const block = this.runningToolBlock(input.callId, input.tool);
         if (block) {
+          delete block.progress;
           block.state = input.ok ? "done" : "error";
           block.text = input.ok
             ? block.text === "running"
               ? "completed"
               : block.text
             : String(input.error);
+          if (input.tool === 'advisor' && input.ok && input.output && typeof input.output === 'object') {
+            const result = input.output as {status?: string; model?: string; reason?: string};
+            if (result.status === 'reviewed') block.text = `Reviewed · ${result.model}`;
+            if (result.status === 'unavailable') {
+              block.state = 'error';
+              block.text = `Unavailable (${result.reason})`;
+            }
+          }
         } else if (!input.ok)
           this.transcript.push({
             kind: "notice",
@@ -944,6 +1118,12 @@ export class AppUI {
         this.status = "Ready";
       }
       if (name === "turn.failed" || name === "turn.interrupted") {
+        for (const block of this.transcript) {
+          if (!block.progress || block.turnId !== input.turnId) continue;
+          delete block.progress;
+          block.state = 'error';
+          block.text = name === 'turn.interrupted' ? 'interrupted' : 'turn failed';
+        }
         this.status =
           name === "turn.failed"
             ? String(input.error??"").includes("Session journal failed;") ? "Storage error — reopen session" : "Failed — submit to try again"
@@ -955,14 +1135,32 @@ export class AppUI {
         });
       }
     }
-    if(event.kind==='text'){
-      this.pendingTextDraw??=setTimeout(()=>{this.pendingTextDraw=undefined;this.draw();},16);
-    }else this.draw();
+    if (event.kind === 'text') this.scheduleConversationDraw();
+    else this.draw();
   }
+
+  private runningToolBlock(callId: unknown, tool: unknown, turnId?: string): TranscriptBlock | undefined {
+    for (let index = this.transcript.length - 1; index >= 0; index--) {
+      const block = this.transcript[index];
+      if (block?.kind !== 'tool' || block.state !== 'running') continue;
+      if (turnId !== undefined && (block.turnId !== turnId || block.tool !== tool)) continue;
+      if (typeof callId === 'string' ? block.callId === callId : block.tool === tool) return block;
+    }
+  }
+
+  private scheduleConversationDraw(): void {
+    this.pendingTextDraw ??= setTimeout(() => {
+      this.pendingTextDraw = undefined;
+      if (!this.ready || this.closed) return;
+      for (const frame of this.conversationFrames) this.paintWindow(frame);
+    }, 16);
+  }
+
   receive(message: WireMessage): void {
     if (this.closed) return;
     if (message.type === "hello") {
       this.nativeRaster = message.capabilities.elements.includes("Raster");
+      this.paintedSurfaces.clear();
       this.viewCache.clear();
       this.tiled = message.capabilities.elements.includes("Layout");
       this.pointerSupported = message.capabilities.elements.includes("Pointer");
@@ -1214,6 +1412,23 @@ export class AppUI {
       this.handleQuestion(data);
       return;
     }
+    if (this.mainDraft && this.editor?.isDefault && this.windows.focused === 'input' && !this.approval && !this.question
+        && data.kind === 'key' && data.key === 'd' && data.modifiers?.includes('meta')) {
+      this.reviewMainDraft(this.mainDraft);
+      return;
+    }
+    if (this.mainDraft && this.editor?.isDefault && this.windows.focused === 'input' && !this.approval && !this.question
+        && (data.kind === 'text' || data.kind === 'key' && !data.modifiers?.includes('meta'))) {
+      if (this.mainDraftAdmission && !this.switchingSession) {
+        this.bufferMainDraftInput(message);
+        return;
+      }
+      if (this.switchingSession) return;
+      if (this.mainDraft.snapshot().status !== 'draft') {
+        if (data.kind === 'key') this.moveMainDraftReviewCursor(data.key);
+        return;
+      }
+    }
     if (
       data.kind === "key" &&
       data.key === "g" &&
@@ -1221,8 +1436,10 @@ export class AppUI {
       this.windows.focused === "input" &&
       this.panelOptions.edit
     ) {
+      const owner=this.core, editor=this.editor;
       this.track(
         this.panelOptions.edit(this.draft).then((value) => {
+          if (this.closed || this.core!==owner || this.editor!==editor) return;
           this.draft = value;
           this.cursor = value.length;
           this.draw();
@@ -1511,18 +1728,187 @@ export class AppUI {
       this.draft.trim()
     ) {
       const text = this.draft;
+      const intent = data.key === 'tab' ? 'steer' : 'submit';
+      if (this.mainDraft && this.editor?.isDefault) {
+        this.submitMainDraft(this.mainDraft,text,intent);
+        return;
+      }
       this.draft = "";
       this.cursor = 0;
-      this.offset = 0;
-      if (this.history.at(-1) !== text) this.history.push(text);
-      this.historyIndex = -1;
-      this.historyDraft = "";
-      this.transcript.push({ kind: "user", text });
+      this.recordEditorSubmission(text);
       if (this.managementCommand(text)) {this.draw();return;}
-      this.dispatchEditorPrompt(text,data.key === "tab"?'steer':'submit');
+      this.dispatchEditorPrompt(text,intent);
     }
     this.refreshReferenceFiles();
     this.draw();
+  }
+  private recordEditorSubmission(text:string):void {
+    this.offset = 0;
+    if (this.history.at(-1) !== text) this.history.push(text);
+    this.historyIndex = -1;
+    this.historyDraft = "";
+    this.transcript.push({kind:'user',text});
+  }
+  async restoreMainDraft(events?:DraftEvents):Promise<void> {
+    const persistence=this.panelOptions.mainDraft;
+    if (!persistence || this.closed) return;
+    const owner=this.core;
+    const session=this.mainDraft??=MainDraftSession.open(persistence.store,owner,()=>this.core===owner,()=>{});
+    this.mainDraftRestoreFailed=false;
+    try {
+      await session.load(events??await persistence.events(owner));
+    } catch {if(this.mainDraft===session)this.mainDraftRestoreFailed=true;}
+    if (this.closed || this.mainDraft!==session) return;
+    if (this.editor?.isDefault) this.restoreMainDraftText(session);
+    this.draw();
+  }
+  async offerInitialUserMessage():Promise<void> {
+    const owner=this.core;
+    await this.mainDraftAdmission;
+    const canOffer=()=>!this.closed && this.core===owner && this.editor?.isDefault && !this.draft &&
+      !this.mainDraftRestoreFailed && !this.mainDraftAdmission &&
+      (!this.mainDraft || this.mainDraft.snapshot().status==='draft');
+    if(!canOffer())return;
+    const draft=await owner.takeInitialUserMessage();
+    if(!draft || !canOffer())return;
+    this.draft=draft;
+    this.cursor=draft.length;
+    this.completionDismissed=true;
+    this.refreshReferenceFiles();
+    this.queueMainDraftWrite();
+    this.draw();
+  }
+  private restoreMainDraftText(session:MainDraftSession):void {
+    const saved=session.snapshot();
+    this.draft='text' in saved?saved.text:'';
+    this.cursor=this.draft.length;
+    this.mainDraftVariant=-1;
+    this.completionDismissed=true;
+    this.refreshReferenceFiles();
+  }
+  private queueMainDraftWrite():void {
+    const session=this.mainDraft;
+    if (!session || !this.editor?.isDefault || this.mainDraftWrite || this.mainDraftAdmission) return;
+    const state=session.snapshot();
+    if (state.status!=='draft' || this.draft===state.text || this.draft===this.mainDraftFailedText) return;
+    const notice=this.mainDraftNotice();
+    const write=async()=>{
+      // Keep one save in flight. Edits received while it writes are folded into the next version.
+      while (this.mainDraft===session) {
+        const state=session.snapshot(), text=this.editor?.isDefault?this.draft:this.mainDraftRemembered?.text;
+        if (state.status!=='draft' || text===undefined || text===state.text) break;
+        if (text.length>maxMainDraftLength) {this.mainDraftFailedText=text;break;}
+        if (!await session.change(text,state.revision)) {this.mainDraftFailedText=text;break;}
+        this.mainDraftFailedText=undefined;
+      }
+    };
+    this.mainDraftWrite=write().finally(()=>{
+      this.mainDraftWrite=undefined;
+      if (this.closed) return;
+      this.queueMainDraftWrite();
+      if (this.mainDraftNotice()!==notice) this.draw();
+    });
+  }
+  async flushMainDraft():Promise<void> {
+    await this.mainDraftWrite;
+    await this.mainDraftAdmission;
+    if(this.closed)this.mainDraft?.close();
+  }
+  private submitMainDraft(session:MainDraftSession,text:string,intent:'submit'|'steer'):void {
+    this.mainDraftFailedText=undefined;
+    this.queueMainDraftWrite();
+    const action=this.managementAction(text);
+    let accepted=false;
+    const admit=async()=>{
+      await this.mainDraftWrite;
+      const state=session.snapshot();
+      if (this.closed || this.mainDraft!==session || state.status!=='draft' || state.text!==text) return;
+      if (action) {
+        accepted=!!await session.command(text,state.revision,async()=>{
+          if(this.closed)return false;
+          this.recordEditorSubmission(text);
+          action();
+          return 'command';
+        });
+      } else {
+        this.recordEditorSubmission(text);
+        const receipt=await session.submit(text,intent,state.revision);
+        if (receipt.completion) this.track(receipt.completion);
+        accepted=!!receipt.admission;
+      }
+      if (this.closed || this.mainDraft!==session) return;
+      if (accepted) {
+        this.mainDraftAcceptedMarker=session.snapshot().status==='review';
+        if (this.editor?.isDefault) {this.draft='';this.cursor=0;this.refreshReferenceFiles();}
+        else this.mainDraftRemembered={text:'',cursor:0};
+      } else {
+        const guidance=session.snapshot().status==='review'?'Alt+D opens the saved text for review.':'Your draft is still in the editor.';
+        this.transcript.push({kind:'notice',tone:'danger',text:`Message was not accepted. ${guidance}`});
+      }
+    };
+    this.mainDraftAdmission=admit().finally(()=>{
+      this.mainDraftAdmission=undefined;
+      if (session.snapshot().status==='draft') this.replayMainDraftTypeahead(accepted);
+      this.draw();
+    });
+    this.track(this.mainDraftAdmission);
+  }
+  private replayMainDraftTypeahead(accepted:boolean):void {
+    const inputs=this.mainDraftTypeahead.splice(0);
+    this.mainDraftTypeaheadLength=0;this.mainDraftTypeaheadFull=false;
+    if (this.closed || this.switchingSession || !this.editor?.isDefault) return;
+    for (const input of inputs) {
+      const {data}=input;
+      if (accepted || data.kind!=='key' || !['enter','tab'].includes(data.key)) this.receive(input);
+    }
+  }
+  private bufferMainDraftInput(input:InputMessage):void {
+    const length=input.data.kind==='text'?input.data.text.length:1;
+    if (this.mainDraftTypeahead.length>=maxMainDraftTypeaheadEvents || this.mainDraftTypeaheadLength+length>maxMainDraftLength) {
+      if (!this.mainDraftTypeaheadFull) this.transcript.push({kind:'notice',tone:'warning',text:'Input buffer full while saving. Type any remaining text after the editor is ready.'});
+      this.mainDraftTypeaheadFull=true;
+      return;
+    }
+    this.mainDraftTypeahead.push(input);
+    this.mainDraftTypeaheadLength+=length;
+  }
+  private reviewMainDraft(session:MainDraftSession):void {
+    if (this.mainDraftAdmission || this.switchingSession) return;
+    const state=session.snapshot();
+    if (state.status==='loading' || state.status==='error') {
+      this.track(this.restoreMainDraft());
+    } else if (state.status==='review' || state.status==='journal') {
+      this.track(session.review(state.revision).then(ok=>{
+        if (!ok || this.closed || this.mainDraft!==session || !this.editor?.isDefault) return;
+        this.mainDraftAcceptedMarker=false;
+        this.restoreMainDraftText(session);
+        this.replayMainDraftTypeahead(false);
+        this.draw();
+      }));
+    } else if (state.status==='conflict') {
+      this.mainDraftVariant=(this.mainDraftVariant+1)%state.variants.length;
+      this.draft=state.variants[this.mainDraftVariant].text;
+      this.cursor=0;
+      this.draw();
+    }
+  }
+  private moveMainDraftReviewCursor(key:string):void {
+    if (key==='left') this.cursor=previousDraftBoundary(this.draft,this.cursor);
+    else if (key==='right') this.cursor=nextDraftBoundary(this.draft,this.cursor);
+    else if (key==='home') this.cursor=0;
+    else if (key==='end') this.cursor=this.draft.length;
+    else return;
+    this.draw();
+  }
+  private mainDraftNotice():string|undefined {
+    const state=this.mainDraft?.snapshot();
+    if (!state || !this.editor?.isDefault) return;
+    if (state.status==='loading') return this.mainDraftRestoreFailed?'Draft restore failed · Alt+D retry':'Loading saved draft…';
+    if (state.status==='error') return 'Draft restore failed · Alt+D retry';
+    if (state.status==='review') return this.mainDraftAcceptedMarker?'Input accepted · Alt+D edit saved text':'Unconfirmed send · Alt+D edit draft';
+    if (state.status==='journal') return 'Input already in journal · Alt+D edit draft';
+    if (state.status==='conflict') return this.mainDraftVariant<0?'Draft conflict · Alt+D view saved versions':`Saved version ${this.mainDraftVariant+1}/${state.variants.length} · Alt+D next`;
+    if (this.mainDraftFailedText===this.draft) return this.draft.length>maxMainDraftLength?'Draft exceeds 64,000 characters':'Draft save failed · Enter retries';
   }
   private dispatchEditorPrompt(text:string,intent:'submit'|'steer'):void {
     const owner=this.core,receipt=owner.dispatchInput(text,intent);
@@ -1565,7 +1951,7 @@ export class AppUI {
     if (req.signal?.aborted || this.closed) return Promise.resolve(false);
     return new Promise((resolve) => {
       this.cancelDrag();
-      const native=new ApprovalDialog(req);
+      const native=new ApprovalDialog(req, source?.backgroundHuman !== undefined);
       let dialog:ControllerDialog<typeof req>;
       const controllerRequest = {tool: req.tool, descriptor: req.descriptor, reason: req.reason, signal: undefined};
       try{dialog=new ControllerDialog((source?.host??this.core.host).controllers.create('approval',controllerRequest,()=>({
@@ -1631,26 +2017,33 @@ export class AppUI {
       try {
         const next = await this.panelOptions.resume!(
           args.id ?? this.core.sessionId,
-          (req, source) => this.requestApproval(req, source),
-          (req, source) => this.askUser(req, source)
+          this.receiveApproval,
+          this.receiveQuestion,
         );
+        await this.flushMainDraft();
+        this.taskRequestLifetime.abort(Error('Session changed'));
+        this.taskRequestLifetime = new AbortController();
         this.unsubscribe();this.closePanel();
-        const editorState=this.editorSnapshot();this.controllerUnsubscribe?.();
+        const editorState=this.mainDraft&&this.editor?.isDefault?{text:'',cursor:0}:this.editorSnapshot();this.controllerUnsubscribe?.();
         this.form?.finish(null);this.cancelQuestions();
         const approvals=[...(this.approval?[this.approval]:[]),...this.approvalQueue];this.approval=undefined;this.approvalQueue=[];
         for(const approval of approvals)approval.resolve(false);
         this.core.host.controllers.disposeAll();
         this.formUnsubscribe?.();this.formUnsubscribe=undefined;
         this.viewRecovery.clear();for(const actions of this.viewActions.values())for(const controller of actions)controller.abort(new Error('Session changed'));this.viewActions.clear();
+        this.mainDraft?.close();this.mainDraft=undefined;this.mainDraftFailedText=undefined;
+        this.mainDraftRemembered=undefined;this.mainDraftTypeahead=[];this.mainDraftAcceptedMarker=false;
+        this.mainDraftTypeaheadLength=0;this.mainDraftTypeaheadFull=false;
         this.core = next;
+        this.refreshPlanTasks();
         this.filePrefix=undefined;this.fileCatalog=undefined;this.fileRevision++;
         this.bindForms();
-        this.draft=editorState.text;this.cursor=editorState.cursor;this.bindControllers();
+        this.draft=editorState.text;this.cursor=editorState.cursor;this.editor=undefined;this.bindControllers();
         this.unsubscribe = next.subscribe((event) => this.event(event));
         this.installResume();
         this.transcript = next
           .getMessages()
-          .filter((m) => (m.role === "user" || m.role === "assistant")&&!isCompactionEvidence(m))
+          .filter((m) => (m.role === "user" || m.role === "assistant")&&!isCompactionEvidence(m)&&!isPostToolHookContext(m)&&!isStopHookContext(m))
           .map((m) => ({
             kind: m.role === "user" ? "user" : "assistant",
             text: m.content,
@@ -1665,11 +2058,14 @@ export class AppUI {
         this.contextIndicator = '';
         this.activeAgentPane = undefined;
         this.inputTitle = 'Message';
+        this.historyIndex=-1;this.historyDraft='';
         this.offset = 0;
         this.scroll.set('session',0);
         this.tools = '';
         this.windows.focused = 'input';
+        await this.restoreMainDraft();
         await next.start();
+        await this.offerInitialUserMessage();
         this.draw();
         return { value: true };
       } finally { this.switchingSession = false; }
@@ -2034,11 +2430,13 @@ export class AppUI {
     }));
     if (!/^\/[^\s]*$/.test(this.draft)) return [];
     return [
-      ...this.commandList().filter((command) => !['/plugins','/chat','/windows'].includes(command.name)),
+      ...this.commandList().filter((command) => !['/plugin','/plugins','/chat','/windows'].includes(command.name)),
+      { name: "/plugin", description: "Manage installed plugins" },
       { name: "/plugins", description: "Install, enable and update plugins" },
       { name: "/placement", description: "Arrange plugin windows" },
       { name: "/chat", description: "Return to the main conversation" },
       { name: "/windows", description: "Find, focus or reopen a window" },
+      { name: "/plan-tasks", description: "Show the current session plan" },
     ].filter((command) => command.name.startsWith(this.draft));
   }
   private visibleCompletions() {
@@ -2085,7 +2483,7 @@ export class AppUI {
       Math.max(0, wrap(`› ${this.draft}▏`, this.columns - 4 - this.composerWidth()).length - 1)
     );
     if(this.approval)return Math.min(this.rows-4,Math.max(14,Math.min(22,this.approval.dialog.rows(this.columns-4).length+5)));
-    return Math.max(6 + extra + this.visibleCompletions().length,this.composerWidth()?this.composerRows()+5:6);
+    return Math.max(6 + extra + this.visibleCompletions().length + (this.mainDraftNotice()?1:0),this.composerWidth()?this.composerRows()+5:6);
   }
   private complete(command: { name: string; usage?: string }): void {
     if (command.name.startsWith("@")) {
@@ -2144,20 +2542,29 @@ export class AppUI {
       viewport: { columns: width, rows: height },
     };
     const send = (content: Row[], view?: UiTextView) => {
-      this.hitRows.set(surface, content.slice(0, height));
-      if (!this.closed)
-        this.sink?.({
-          type: "render",
-          surface,
-          mode: "full",
-          flush: true,
-          grid: gridFrom(content.slice(0, height).map((row) => {
-            const selected = this.actionFocus.get(surface);
-            if(row.actions)return{...row,actions:row.actions.map(range=>({...range,focused:surface===this.windows.focused&&range.action!==undefined&&range.action===selected}))};
-            return row.action && selected !== undefined && surface === this.windows.focused ? {...row,selected:row.action===selected} : row;
-          }), this.theme, width, surface==='input'),
-          ...(this.nativeRaster && props.attachmentRaster ? {raster:props.attachmentRaster as NonNullable<Extract<WireMessage,{type:"render"}>["raster"]>} : this.nativeRaster && view ? { raster: rasterForView(view, width, height) } : {}),
-        });
+      if (this.closed || !this.sink) return;
+      const visible = content.slice(0, height);
+      this.hitRows.set(surface, visible);
+      let previous = this.paintedSurfaces.get(surface);
+      if (!previous) {
+        previous = { rows: new PaintedSurfaceRows(), hasRaster: false };
+        this.paintedSurfaces.set(surface, previous);
+      }
+      const selected = this.actionFocus.get(surface);
+      const focused = surface === this.windows.focused;
+      const grid = previous.rows.paint(visible.map(row => {
+        if (row.actions) return { ...row, actions: row.actions.map(range => ({
+          ...range, focused: focused && range.action !== undefined && range.action === selected,
+        })) };
+        return row.action && selected !== undefined && focused ? { ...row, selected: row.action === selected } : row;
+      }), this.theme, width, surface === 'input');
+      const raster = this.nativeRaster
+        ? (props.attachmentRaster as ReturnType<typeof rasterForView> | undefined) ?? (view && rasterForView(view, width, height))
+        : undefined;
+      if (previous.grid === grid && !raster && !previous.hasRaster) return;
+      previous.grid = grid;
+      previous.hasRaster = Boolean(raster);
+      this.sink({ type: 'render', surface, mode: 'full', flush: true, grid, ...(raster ? { raster } : {}) });
     };
     // Host-owned input has no ui.render override. In particular, do not stringify
     // the composer's full RGBA image into a cache key on every animation frame.
@@ -2195,15 +2602,17 @@ export class AppUI {
     void task.finally(() => this.tasks.delete(task));
   }
   private defaultEditorView(inputWidth:number,height:number):UiControllerView {
+    const notice=this.mainDraftNotice();
+    const draftHeight=Math.max(1,height-(notice?1:0));
     const prompt = `› ${this.draft.slice(0, this.cursor)}▏${this.draft.slice(
       this.cursor
     )}`;
     const draftRows = textRows(prompt, inputWidth);
     const caretRow =
       wrap(`› ${this.draft.slice(0, this.cursor)}▏`, inputWidth).length - 1;
-    const startRow = Math.max(0, caretRow - height + 1);
-    let inputRows: Row[] = draftRows.slice(startRow, startRow + height);
-    if (!this.approval && !this.draft)
+    const startRow = Math.max(0, caretRow - draftHeight + 1);
+    let inputRows: Row[] = draftRows.slice(startRow, startRow + draftHeight);
+    if (!this.approval && !this.draft && !notice)
       inputRows = [{ text: "› ▏Describe your task…", tone: "muted" }];
     if (!this.approval && this.visibleCompletions().length) {
       const selected =
@@ -2225,10 +2634,136 @@ export class AppUI {
         })),
       ];
     }
+    if(notice)inputRows.unshift({text:notice,tone:'warning'});
     return {lines:inputRows};
   }
+  private paintWindow(frame: WindowPaintFrame): void {
+    const width = Math.max(1, frame.width - 4),
+      height = Math.max(1, frame.height - 3);
+    if(frame.surface==='window-switcher'){
+      this.sink?.({type:'render',surface:frame.surface,mode:'full',flush:true,
+        grid:gridFrom(this.windowPickerRows(width,height),this.theme,width,true)});
+      return;
+    }
+    if (frame.surface === 'settings-form' && this.form) {
+      this.sink?.({type:'render',surface:'settings-form',mode:'full',flush:true,grid:gridFrom(this.form.dialog.visible(width,height),this.theme,width,true)});
+      return;
+    }
+    if (frame.surface === "plugin-placement" && this.panel) {
+      // Panel click rows retain their existing coordinates; no interior padding.
+      this.sink?.({
+        type: "render",
+        surface: frame.surface,
+        mode: "full",
+        flush: true,
+        grid: gridFrom(
+          this.controllerView(this.placementController!,frame.width-2,frame.height).lines,
+          this.theme,
+          frame.width - 2
+        ),
+      });
+      return;
+    }
+    const pane = this.panes.get(frame.surface);
+    const scrollOffset = this.scroll.get(frame.surface) ?? 0;
+    const conversationViewport = pane?.kind === 'session' && !pane.view;
+    let rows: Row[];
+    if (pane?.kind === "session") {
+      const prefix = this.transcript.some(block => block.kind !== 'notice') ? [] : [
+          { text: "" },
+          ...textRows(this.theme.presentation.welcome, width).map((row) => ({
+            ...row,
+            bold: true,
+          })),
+          { text: "" },
+          ...textRows(
+            "Describe a task, ask a question, or type / for commands.",
+            width,
+            "muted"
+          ),
+          { text: "" },
+        ];
+      rows = conversationViewport
+        ? transcriptViewport(this.transcript, width, this.theme, height, scrollOffset, prefix)
+        : [...prefix, ...transcriptRows(this.transcript, width, this.theme)];
+    } else {
+      const held=this.viewRecovery.get(frame.surface),recovery=held&&held.core===this.core&&this.pluginWindows.get(frame.surface)?.plugin===held.owner?held:undefined,base=this.viewCache.get(frame.surface)?.view??pane?.view;
+      const view=base&&recovery?{...base,lines:[...(base.input?[{text:'[ Restore queued input · Ctrl+r ]',action:recovery.restore,tone:'warning' as const}]:[{text:'Waiting for an input to restore',tone:'warning' as const}]),
+        {text:'[ Discard queued input · Ctrl+d ]',action:recovery.discard,tone:'muted' as const},...base.lines.slice(0,1998)]}:base;
+      rows = view
+        ? viewRows(view, width, height)
+        : textRows(
+            pane?.kind === "tools"
+              ? this.tools
+              : pane?.kind === "help"
+              ? HELP
+              : pane?.text ?? "",
+            width
+          );
+      if (pane?.kind === "plugin" && !pane.view)
+        rows = rows.map((row) => ({
+          ...row,
+          tone: row.text.startsWith("[x]")
+            ? "success"
+            : row.text.startsWith("[~]")
+            ? "accent"
+            : "text",
+        }));
+    }
+    let fieldRows:Row[]=[];
+    if (pane?.view?.input) {
+      const field = this.viewInputs.get(frame.surface) ?? pane.view.input;
+      const label=`${pane.view.input.label??'Search'}: `;
+      const available=Math.max(1,width-Array.from(label).length-1);
+      const value=Array.from(field.value||pane.view.input.placeholder||'');
+      const shown=field.value?value.slice(-available).join(''):value.length>available?value.slice(0,Math.max(0,available-1)).join('')+'…':value.join('');
+      const line=label+shown+(this.windows.focused===frame.surface?'▏':'');
+      const search:Row[]=[{text:line,cells:Array.from(line).map(ch=>({ch,fg:this.theme.colors.accent}))}];
+      fieldRows=search;
+      rows = [...search, ...rows];
+    }
+    const overflow=!!pane?.view&&rows.length>height;
+    const room=Math.max(1,height-(overflow?1:0));
+    const offset = conversationViewport ? 0 : Math.min(
+      scrollOffset,
+      Math.max(0, rows.length - room)
+    );
+    const end = rows.length - offset;
+    const visible =
+      pane?.view
+        ? rows.slice(offset, offset + room)
+        : pane?.kind === "help"
+        ? rows.slice(0, height)
+        : rows.slice(Math.max(0, end - height), end);
+    if(overflow)visible.push({text:`${offset>0?'↑ ':''}${offset+1}-${Math.min(rows.length,offset+room)}/${rows.length} ${offset+room<rows.length?'↓ ':''}· ${(pane?.view?.scrollKeys??(pane?.view?.input?'plugin':'host'))==='host'?'PgUp/PgDn':'Wheel'} · Alt+f`,tone:'muted'});
+    const plugin = this.pluginWindows.get(frame.surface);
+    this.paint(
+      frame.surface,
+      pane?.kind === "session"
+        ? "conversation"
+        : pane?.kind === "tools"
+        ? "tools"
+        : plugin
+        ? `plugin:${plugin.plugin}/${plugin.surface}`
+        : pane?.kind ?? "pane",
+      visible,
+      width,
+      height,
+      {
+        title: pane?.title,
+        status: this.status,
+        ...(pane?.view?{lines:pane.view.lines,table:pane.view.table,tabs:pane.view.tabs,scrollable:true,scrollOffset:offset,fieldRows,hostScrollKeys:(pane.view.scrollKeys??(pane.view.input?'plugin':'host'))==='host'}:{}),
+        ...(pane?.view?.raster
+          ? { raster: pane.view.raster, lines: pane.view.lines }
+          : {}),
+        ...(plugin ? { plugin: plugin.plugin, surface: plugin.surface } : {}),
+      }
+    );
+  }
+
   private draw(): void {
     clearTimeout(this.pendingTextDraw);this.pendingTextDraw=undefined;
+    if (!this.closed) this.queueMainDraftWrite();
     if (this.windows.focused.startsWith("plugin-agent-hub-agent-"))
       this.activeAgentPane = this.windows.focused.slice(
         "plugin-agent-hub-agent-".length
@@ -2288,6 +2823,10 @@ export class AppUI {
         height: 2,
       },
     ];
+    const visibleSurfaces = new Set(allFrames.map(frame => frame.surface));
+    for (const surface of this.paintedSurfaces.keys()) {
+      if (!visibleSurfaces.has(surface)) this.paintedSurfaces.delete(surface);
+    }
     const chrome = { ...this.theme.chrome, ...this.theme.colors,
       ...(this.windowMode?{controls:'always' as const}:{}) };
     this.sink?.({
@@ -2347,127 +2886,8 @@ export class AppUI {
         void this.core.host.emit("ui.visibility", data).catch(() => {});
       }
     }
-    for (const frame of frames) {
-      const width = Math.max(1, frame.width - 4),
-        height = Math.max(1, frame.height - 3);
-      if(frame.surface==='window-switcher'){
-        this.sink?.({type:'render',surface:frame.surface,mode:'full',flush:true,
-          grid:gridFrom(this.windowPickerRows(width,height),this.theme,width,true)});
-        continue;
-      }
-      if (frame.surface === 'settings-form' && this.form) {
-        this.sink?.({type:'render',surface:'settings-form',mode:'full',flush:true,grid:gridFrom(this.form.dialog.visible(width,height),this.theme,width,true)});
-        continue;
-      }
-      if (frame.surface === "plugin-placement" && this.panel) {
-        // Panel click rows retain their existing coordinates; no interior padding.
-        this.sink?.({
-          type: "render",
-          surface: frame.surface,
-          mode: "full",
-          flush: true,
-          grid: gridFrom(
-            this.controllerView(this.placementController!,frame.width-2,frame.height).lines,
-            this.theme,
-            frame.width - 2
-          ),
-        });
-        continue;
-      }
-      const pane = this.panes.get(frame.surface);
-      let rows: Row[];
-      if (pane?.kind === "session") {
-        rows = transcriptRows(this.transcript, width, this.theme);
-        if (!this.transcript.some((block) => block.kind !== "notice"))
-          rows = [
-            { text: "" },
-            ...textRows(this.theme.presentation.welcome, width).map((row) => ({
-              ...row,
-              bold: true,
-            })),
-            { text: "" },
-            ...textRows(
-              "Describe a task, ask a question, or type / for commands.",
-              width,
-              "muted"
-            ),
-            { text: "" },
-            ...rows,
-          ];
-      } else {
-        const held=this.viewRecovery.get(frame.surface),recovery=held&&held.core===this.core&&this.pluginWindows.get(frame.surface)?.plugin===held.owner?held:undefined,base=this.viewCache.get(frame.surface)?.view??pane?.view;
-        const view=base&&recovery?{...base,lines:[...(base.input?[{text:'[ Restore queued input · Ctrl+r ]',action:recovery.restore,tone:'warning' as const}]:[{text:'Waiting for an input to restore',tone:'warning' as const}]),
-          {text:'[ Discard queued input · Ctrl+d ]',action:recovery.discard,tone:'muted' as const},...base.lines.slice(0,1998)]}:base;
-        rows = view
-          ? viewRows(view, width, height)
-          : textRows(
-              pane?.kind === "tools"
-                ? this.tools
-                : pane?.kind === "help"
-                ? HELP
-                : pane?.text ?? "",
-              width
-            );
-        if (pane?.kind === "plugin" && !pane.view)
-          rows = rows.map((row) => ({
-            ...row,
-            tone: row.text.startsWith("[x]")
-              ? "success"
-              : row.text.startsWith("[~]")
-              ? "accent"
-              : "text",
-          }));
-      }
-      let fieldRows:Row[]=[];
-      if (pane?.view?.input) {
-        const field = this.viewInputs.get(frame.surface) ?? pane.view.input;
-        const label=`${pane.view.input.label??'Search'}: `;
-        const available=Math.max(1,width-Array.from(label).length-1);
-        const value=Array.from(field.value||pane.view.input.placeholder||'');
-        const shown=field.value?value.slice(-available).join(''):value.length>available?value.slice(0,Math.max(0,available-1)).join('')+'…':value.join('');
-        const line=label+shown+(this.windows.focused===frame.surface?'▏':'');
-        const search:Row[]=[{text:line,cells:Array.from(line).map(ch=>({ch,fg:this.theme.colors.accent}))}];
-        fieldRows=search;
-        rows = [...search, ...rows];
-      }
-      const overflow=!!pane?.view&&rows.length>height;
-      const room=Math.max(1,height-(overflow?1:0));
-      const offset = Math.min(
-        this.scroll.get(frame.surface) ?? 0,
-        Math.max(0, rows.length - room)
-      );
-      const end = rows.length - offset;
-      const visible =
-        pane?.view
-          ? rows.slice(offset, offset + room)
-          : pane?.kind === "help"
-          ? rows.slice(0, height)
-          : rows.slice(Math.max(0, end - height), end);
-      if(overflow)visible.push({text:`${offset>0?'↑ ':''}${offset+1}-${Math.min(rows.length,offset+room)}/${rows.length} ${offset+room<rows.length?'↓ ':''}· ${(pane?.view?.scrollKeys??(pane?.view?.input?'plugin':'host'))==='host'?'PgUp/PgDn':'Wheel'} · Alt+f`,tone:'muted'});
-      const plugin = this.pluginWindows.get(frame.surface);
-      this.paint(
-        frame.surface,
-        pane?.kind === "session"
-          ? "conversation"
-          : pane?.kind === "tools"
-          ? "tools"
-          : plugin
-          ? `plugin:${plugin.plugin}/${plugin.surface}`
-          : pane?.kind ?? "pane",
-        visible,
-        width,
-        height,
-        {
-          title: pane?.title,
-          status: this.status,
-          ...(pane?.view?{lines:pane.view.lines,table:pane.view.table,tabs:pane.view.tabs,scrollable:true,scrollOffset:offset,fieldRows,hostScrollKeys:(pane.view.scrollKeys??(pane.view.input?'plugin':'host'))==='host'}:{}),
-          ...(pane?.view?.raster
-            ? { raster: pane.view.raster, lines: pane.view.lines }
-            : {}),
-          ...(plugin ? { plugin: plugin.plugin, surface: plugin.surface } : {}),
-        }
-      );
-    }
+    this.conversationFrames = frames.filter(frame => this.panes.get(frame.surface)?.kind === 'session');
+    for (const frame of frames) this.paintWindow(frame);
     const attachmentWidth=this.composerWidth();
     const inputWidth = Math.max(1, this.columns - 4 - attachmentWidth);
     let inputRows:Row[];
@@ -2521,7 +2941,7 @@ export class AppUI {
       this.statusButtons.push({label,command,start:bar.length,end:bar.length+label.length});
       bar+=label+' ';
     }
-    bar+=waiting+(this.pendingReload?' · plugins pending':'');
+    bar+=waiting+(this.pluginReload?' · applying plugins':this.pendingReload?' · plugins pending':'');
     const operations=this.core.getOperations();
     if(operations.length&&bar.length+12<=barWidth)bar+=` · ${operations.length} UI tools`;
     const hidden=Math.max(0,this.windows.ids().length-frames.filter(f=>this.windows.ids().includes(f.surface)).length);
@@ -2548,10 +2968,14 @@ export class AppUI {
   }
   close(): void {
     if (this.closed) return;
+    this.queueMainDraftWrite();
     this.closed = true;
+    this.taskRequestLifetime.abort(Error('UI closed'));
     this.viewRecovery.clear();this.viewChangeTails.clear();this.viewSubmissions.clear();
     clearTimeout(this.pendingTextDraw);this.pendingTextDraw=undefined;
     clearTimeout(this.pendingOperationDraw);this.pendingOperationDraw=undefined;
+    clearTimeout(this.reloadRetry);
+    this.unsubscribePluginChanges?.();
     this.closePanel();
     this.uiLifetime.abort(new Error("UI closed"));this.editor?.dispose();this.controllerUnsubscribe?.();
     for(const id of this.composerViews.keys())this.removeComposer(id);

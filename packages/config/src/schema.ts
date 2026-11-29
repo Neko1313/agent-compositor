@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { subagentTypesSchema } from "@agent-compositor/events";
 
 /**
  * Known top-level keys. Unknown keys pass through (forward compatibility —
@@ -11,9 +12,11 @@ const placement = z.object({
   relativeTo: z.string().min(1).max(64).optional(), focus: z.boolean().optional(),
 });
 const controllers = z.partialRecord(z.enum(["editor","approval","question","form","placement","history"]), z.string().min(1));
+const instructionExcludes = z.array(z.string().min(1)).optional();
 
 /** Composition controls fail closed before executable extensions are imported. */
 export const compositionSchema = z.object({
+  claudeMdExcludes: instructionExcludes,
   workspacePaths:z.array(z.string().min(1)).optional(),
   sessionProvider:z.string().min(1).optional(),
   ui:z.object({controllers:controllers.optional()}).passthrough().optional(),
@@ -23,6 +26,10 @@ export const compositionSchema = z.object({
     builtinTools:z.array(z.string()).optional(),
     controlTools:z.array(z.enum(["task","ask_user","ask_questions","tool_help"])).optional(),
     tools:z.array(z.string()).optional(),
+    deferredTools:z.array(z.string().min(1)).optional(),
+    skillListingChars:z.number().int().min(256).max(65_536).optional(),
+    shellSandbox:z.enum(['off','bubblewrap']).optional(),
+    subagents:subagentTypesSchema.optional(),
     projectContext:z.boolean().optional(),fileReferences:z.boolean().optional(),skills:z.boolean().optional(),
     instructionsPreset:z.enum(["general","coding"]).optional(),
   }).passthrough().optional(),
@@ -30,6 +37,7 @@ export const compositionSchema = z.object({
 
 export const ConfigSchema = z
   .object({
+    claudeMdExcludes: instructionExcludes,
     ui: z.object({
       controllers:controllers.optional(),
       sites: z.object({ split: placement.optional(), sidebar: placement.optional(), inspector: placement.optional(), "status-bar": placement.optional() }).optional(),
@@ -42,6 +50,7 @@ export const ConfigSchema = z
     sessionProvider:z.string().optional(),
     workspacePaths:z.array(z.string().min(1)).optional(),
     model: z.string().optional(),
+    advisorModel: z.string().min(1).max(256).optional(),
     small_model: z.string().optional(),
     providers: z.record(z.string(), z.unknown()).optional(),
     permissions: z.object({ rules: z.array(z.object({

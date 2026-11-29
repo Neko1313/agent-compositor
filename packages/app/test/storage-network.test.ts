@@ -2,6 +2,9 @@ import { describe, it, expect, afterEach } from "vitest";
 import { mkdtemp, mkdir, writeFile, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { createServer, type Server } from 'node:http';
+import { connect, type Socket } from 'node:net';
+import { once } from 'node:events';
 import {buildAppWithPlugins as buildApp} from "./plugin-fixture.js";
 import { ScriptedProvider } from "@agent-compositor/core";
 const roots: string[] = [],
@@ -146,6 +149,83 @@ describe("plugin storage and proxy controls", () => {
       command: "printf should-not-run",
     });
     expect(result.ok).toBe(false);
+  });
+  it('routes remote MCP through the configured tools proxy and never falls back when the proxy refuses a connection', async () => {
+    const cwd = await temp(), home = await temp();
+    const sockets = new Set<Socket>();
+    const proxyPorts = new Set<number>();
+    const requests: {method: string; proxied: boolean; authorization?: string}[] = [];
+    let allowTunnel = false;
+    let tunnels = 0;
+    const listen = async (server: Server) => {
+      server.on('connection', socket => {
+        sockets.add(socket);
+        socket.once('close', () => sockets.delete(socket));
+      });
+      server.listen(0, '127.0.0.1');
+      await once(server, 'listening');
+      return (server.address() as {port: number}).port;
+    };
+    const target = createServer(async (request, response) => {
+      let body = '';
+      for await (const chunk of request) body += chunk;
+      const {id, method, params} = JSON.parse(body);
+      requests.push({method, proxied: proxyPorts.has(request.socket.remotePort!), authorization: request.headers.authorization});
+      if (method === 'notifications/initialized') { response.writeHead(202).end(); return; }
+      const result = method === 'initialize'
+        ? {protocolVersion: params.protocolVersion, capabilities: {tools: {}}, serverInfo: {name: 'proxy fixture', version: '1'}}
+        : {content: [{type: 'text', text: 'MCP reached'}]};
+      response.writeHead(200, {'content-type': 'application/json'}).end(JSON.stringify({jsonrpc: '2.0', id, result}));
+    });
+    const targetPort = await listen(target);
+    const proxy = createServer((_, response) => response.writeHead(405).end());
+    proxy.on('connect', (request, socket, head) => {
+      tunnels++;
+      if (!allowTunnel || request.url !== `127.0.0.1:${targetPort}`) {
+        socket.end('HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n');
+        return;
+      }
+      const upstream = connect(targetPort, '127.0.0.1', () => {
+        proxyPorts.add(upstream.localPort!);
+        socket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+        if (head.length) upstream.write(head);
+        socket.pipe(upstream).pipe(socket);
+      });
+      sockets.add(upstream);
+      upstream.once('close', () => { sockets.delete(upstream); socket.destroy(); });
+      upstream.on('error', () => socket.destroy());
+      socket.once('close', () => upstream.destroy());
+      socket.on('error', () => upstream.destroy());
+    });
+    const proxyPort = await listen(proxy);
+    let app: Awaited<ReturnType<typeof buildApp>> | undefined;
+    try {
+      await mkdir(join(cwd, '.agent-compositor'));
+      const proxySettings = {enabled: true, models: false, tools: true, noProxy: [], url: `http://127.0.0.1:${proxyPort}`};
+      const proxyFile = join(cwd, '.agent-compositor', 'proxy.json');
+      await writeFile(proxyFile, JSON.stringify(proxySettings));
+      await writeFile(join(cwd, '.agent-compositor', 'mcp.json'), JSON.stringify({mcpServers: {remote: {
+        type: 'http', url: `http://127.0.0.1:${targetPort}/mcp`, headers: {Authorization: 'Bearer mcp-fixture'},
+      }}}));
+      app = await buildApp({cwd, env: {HOME: home, AGENT_MCP_CONFIG: ''}, agentHub: false, provider: new ScriptedProvider([]),
+        pluginDirs: ['mcp', 'network-proxy'].map(plugin => join(process.cwd(), 'plugins', plugin))});
+      const core = app.createCore(async () => true);
+      const call = () => core.invokeTool('mcp_call', {action: 'call', server: 'remote', tool: 'probe'});
+      expect(await call()).toMatchObject({ok: false, error: 'MCP HTTP connection failed'});
+      expect(tunnels).toBeGreaterThan(0);
+      expect(requests).toHaveLength(0);
+      allowTunnel = true;
+      expect(await call()).toMatchObject({ok: true, output: {content: [{text: 'MCP reached'}]}});
+      expect(requests.map(request => request.method)).toEqual(['initialize', 'notifications/initialized', 'tools/call']);
+      expect(requests.every(request => request.proxied && request.authorization === 'Bearer mcp-fixture')).toBe(true);
+      await writeFile(proxyFile, JSON.stringify({...proxySettings, tools: false}));
+      expect(await call()).toMatchObject({ok: true});
+      expect(requests.at(-1)).toMatchObject({method: 'tools/call', proxied: false});
+    } finally {
+      await app?.close();
+      for (const socket of sockets) socket.destroy();
+      await Promise.all([proxy, target].map(server => new Promise<void>(resolve => server.close(() => resolve()))));
+    }
   });
   it("shares explicit global memory while keeping project notes private", async () => {
     const home = await temp(),

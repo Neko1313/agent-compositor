@@ -14,6 +14,8 @@ export class RendererStore {
   readonly state = new RendererState();
   lowColorLight = false;
   private readonly listeners = new Set<() => void>();
+  private batching = false;
+  private changedInBatch = false;
 
   apply(msg: WireMessage): boolean {
     this.state.apply(msg);
@@ -27,19 +29,34 @@ export class RendererStore {
     return () => this.listeners.delete(fn);
   }
 
+  /** Expose only the final state of a synchronous group to the Ink subscriber. */
+  batch(apply: () => void): void {
+    if (this.batching) return apply();
+    this.batching = true;
+    try { apply(); }
+    finally {
+      this.batching = false;
+      if (this.changedInBatch) {
+        this.changedInBatch = false;
+        this.notify();
+      }
+    }
+  }
+
   setLowColorLight(value:boolean):void {
     if(value===this.lowColorLight)return;
     this.lowColorLight=value;this.notify();
   }
 
   private notify(): void {
+    if (this.batching) { this.changedInBatch = true; return; }
     for (const fn of this.listeners) fn();
   }
 }
 
 export interface InkRendererOptions {
-  /** messages from the core, in protocol order */
-  source: AsyncIterable<WireMessage>;
+  /** Messages in protocol order, optionally grouped by the in-process host. */
+  source: AsyncIterable<WireMessage | WireMessage[]>;
   /** input/handshake messages back to the core */
   send: (m: WireMessage) => void;
   stdin?: NodeJS.ReadableStream;
@@ -187,32 +204,38 @@ export async function runInkRenderer(opts: InkRendererOptions): Promise<InkRende
     }
     if(!mouseEnabled||!pointerTerminal.supported)localHello.capabilities.elements=localHello.capabilities.elements.filter(e=>e!=="Pointer");
     opts.send(localHello);
-    for await (const msg of opts.source) {
-      if (msg.type === "hello") {
-        const ack = answerHello(localHello, msg);
-        opts.send(ack);
-        acked = ack.ok;
-        continue;
-      }
-      if (msg.type === "hello-ack") {
-        acked = msg.ok;
-        continue;
-      }
-      if (msg.type === "pointer") {
-        if (mouseEnabled && pointer !== msg.shape) {
-          stdout.write(pointerTerminal.sequence(msg.shape));
-          pointer = msg.shape;
+    for await (const frame of opts.source) {
+      let changedRaster = false;
+      let gotBye = false;
+      store.batch(() => {
+        for (const msg of Array.isArray(frame) ? frame : [frame]) {
+          if (msg.type === 'hello') {
+            const ack = answerHello(localHello, msg);
+            opts.send(ack);
+            acked = ack.ok;
+            continue;
+          }
+          if (msg.type === 'hello-ack') { acked = msg.ok; continue; }
+          if (msg.type === 'pointer') {
+            if (mouseEnabled && pointer !== msg.shape) {
+              stdout.write(pointerTerminal.sequence(msg.shape));
+              pointer = msg.shape;
+            }
+            continue;
+          }
+          if (msg.type === 'layout' || msg.type === 'render' || msg.type === 'bye') graphics.beforeUpdate(msg, store.state);
+          if (store.apply(msg)) pendingTextPaint = true;
+          changedRaster ||= store.state.rasterChanged;
+          if (msg.type === 'bye' && opts.exitOnBye !== false && !exiting) {
+            gotBye = true;
+            break;
+          }
         }
-        continue;
-      }
-      if(msg.type==='layout'||msg.type==='render'||msg.type==='bye')graphics.beforeUpdate(msg,store.state);
-      const wasPending:boolean=pendingTextPaint;pendingTextPaint=true;
-      const changed=store.apply(msg);
-      if(!changed)pendingTextPaint=wasPending;
+      });
       // Native frame changes do not need Yoga/React or an Ink text repaint.
       // Geometry/text changes still wait for the post-commit image placement.
-      if(!changed&&!pendingTextPaint&&msg.type==='render'&&store.state.rasterChanged)graphics.paint(store.state);
-      if (msg.type === "bye" && opts.exitOnBye !== false && !exiting) {
+      if (changedRaster && !pendingTextPaint && !gotBye) graphics.paint(store.state);
+      if (gotBye) {
         shutdown(0);
         break;
       }

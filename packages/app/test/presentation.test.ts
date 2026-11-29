@@ -1,12 +1,14 @@
-import { describe, expect, it } from "vitest";
-import { AgentCore, ScriptedProvider } from "@agent-compositor/core";
+import { describe, expect, it, vi } from "vitest";
+import { marked } from 'marked';
+import { AgentCore, ScriptedProvider, type ModelProvider } from "@agent-compositor/core";
 import { hello, type WireMessage } from "@agent-compositor/protocol";
 import { uiAppearanceSchema, uiTextViewSchema } from "@agent-compositor/events";
 import themeHooks from "../../../plugins/ui-theme/hooks.js";
 import { AppUI } from "../src/ui.js";
-import { appearanceFrom, isLightBackground, clean, gridFrom, transcriptRows, wrap, textRows, viewRows,rowActions,actionAt } from "../src/presentation.js";
+import { appearanceFrom, isLightBackground, clean, gridFrom, transcriptRows, transcriptViewport, wrap, textRows, viewRows,rowActions,actionAt, type TranscriptBlock } from "../src/presentation.js";
+import { markdownRows, StreamingMarkdown } from '../src/markdown.js';
 
-function setup(provider = new ScriptedProvider([])) {
+function setup(provider: ModelProvider = new ScriptedProvider([])) {
   const ui = new AppUI(approve => new AgentCore({ cwd: process.cwd(), provider, onApproval: approve }));
   const messages: WireMessage[] = [];
   ui.connect(message => messages.push(message));
@@ -16,6 +18,111 @@ function setup(provider = new ScriptedProvider([])) {
   return { ui, messages, latest, text };
 }
 const manifest = (name: string) => ({ name, version: "1.0.0", trust: "trusted" as const });
+
+it('paints only conversation panes for streamed text and still redraws the whole frame on resize', async () => {
+  let next!: () => void, finish!: () => void;
+  const waitForNext = new Promise<void>(resolve => { next = resolve; });
+  const waitForFinish = new Promise<void>(resolve => { finish = resolve; });
+  const provider: ModelProvider = { name: 'paint-fixture', async *complete() {
+    yield { type: 'text_delta', text: 'First fragment' };
+    await waitForNext;
+    yield { type: 'text_delta', text: ' second fragment' };
+    await waitForFinish;
+    yield { type: 'finish', reason: 'stop' };
+  } };
+  const { ui, messages, text } = setup(provider);
+  const running = ui.core.submit('Stream into the conversation');
+  try {
+    await vi.waitFor(() => expect(text('session')).toContain('First fragment'));
+    messages.length = 0;
+    ui.resize(39, 25);
+    expect(messages.some(({ type }) => type === 'layout')).toBe(true);
+    expect(messages.some(message => message.type === 'render' && message.surface === 'input')).toBe(true);
+    messages.length = 0;
+    next();
+    await vi.waitFor(() => expect(text('session')).toContain('second fragment'));
+    expect(messages.length).toBeGreaterThan(0);
+    expect(messages.every(message => message.type === 'render' && message.surface === 'session')).toBe(true);
+    finish();
+    await running;
+    expect(messages.some(message => message.type === 'render' && message.surface === 'status')).toBe(true);
+  } finally {
+    next();
+    finish();
+    await running;
+    ui.close();
+    await ui.core.close();
+  }
+});
+
+it('renders the conversation viewport with the same rows and clamps scroll at both ends', () => {
+  const theme = appearanceFrom([{ presentation: { toolDetails: true } }]);
+  const blocks: TranscriptBlock[] = [
+    { kind: 'notice', text: 'Ready' },
+    { kind: 'user', text: 'Inspect the transcript' },
+    { kind: 'tool', tool: 'read', state: 'done', text: 'returned contents', args: '{ "path": "fixture.txt" }' },
+    { kind: 'assistant', text: '# Result\n\n**Done**, with multiline contents.\n\n- Item 1\n- Item 2' },
+  ];
+  for (const view of [[], blocks.slice(0, 1), blocks]) {
+    for (const prefix of [[], [{ text: '' }, { text: 'Welcome', bold: true }, { text: '' }]]) {
+      for (const width of [12, 40]) {
+        const rows = [...prefix, ...transcriptRows(view, width, theme)];
+        for (const height of [1, 5, 16]) {
+          for (let offset = 0; offset <= rows.length + 1; offset += 0.5) {
+            const end = rows.length - Math.min(offset, Math.max(0, rows.length - height));
+            expect(transcriptViewport(view, width, theme, height, offset, prefix)).toEqual(rows.slice(Math.max(0, end - height), end));
+          }
+        }
+      }
+    }
+  }
+});
+
+it('keeps history outside a tail viewport untouched during streaming', () => {
+  let oldReads = 0;
+  const history: TranscriptBlock = { kind: 'notice', get text() { oldReads++; return 'Old notice'; } };
+  const answer: TranscriptBlock = { kind: 'assistant', text: 'First line' };
+  const theme = appearanceFrom([]);
+  expect(transcriptViewport([history, answer], 30, theme, 1, 0, []).at(-1)?.text).toBe('First line');
+  answer.text += '\n\nLatest visible line';
+  expect(transcriptViewport([history, answer], 30, theme, 1, 0, []).at(-1)?.text).toBe('Latest visible line');
+  expect(oldReads).toBe(0);
+});
+
+it('matches whole-document Markdown for partial structures and references resolved late in the stream', () => {
+  const theme = appearanceFrom([]);
+  const source = [
+    'Introduction with [deferred][ref].', '## Heading', 'Paragraph with **emphasis** and [inline](./path).',
+    '> Quote\n> - nested bullet\n> continuation', '- task one\n- [x] task two',
+    '| Name | Result |\n| --- | --- |\n| 日本語 | `é` |', '```ts\nconst result = {x: 1};\n```',
+    'Setext\n------', 'Paragraph\n\nNext paragraph', '[ref]: https://example.test/path', 'Tail 🙂',
+  ].join('\n\n');
+  for (const width of [14, 38]) {
+    const stream = new StreamingMarkdown(width, theme);
+    for (let end = 0; end <= source.length; end++) {
+      const prefix = source.slice(0, end);
+      expect(stream.rows(prefix), `width ${width}, prefix ${end}`).toEqual(markdownRows(prefix, width, theme));
+    }
+  }
+});
+
+it('reuses rendered rows and lexes only the tail until a rewrite invalidates the stream', () => {
+  const theme = appearanceFrom([]);
+  const stream = new StreamingMarkdown(42, theme);
+  const baseline = 'First block\n\n# Stable section\n\nStreaming text';
+  const previous = stream.rows(baseline);
+  const lexer = vi.spyOn(marked, 'lexer');
+  try {
+    const next = stream.rows(`${baseline} and more`);
+    expect(next[0]).toBe(previous[0]);
+    expect(lexer.mock.calls.map(([source]) => source)).toEqual(['# Stable section\n\nStreaming text and more']);
+    lexer.mockClear();
+    const rewritten = 'First block\n\nA rewritten paragraph';
+    const replaced = stream.rows(rewritten);
+    expect(lexer.mock.calls.map(([source]) => source)).toEqual([rewritten]);
+    expect(replaced).toEqual(markdownRows(rewritten, 42, theme));
+  } finally { lexer.mockRestore(); }
+});
 
 describe("pluggable presentation", () => {
   it('keeps default foregrounds readable on intermediate and colored terminal backgrounds',()=>{

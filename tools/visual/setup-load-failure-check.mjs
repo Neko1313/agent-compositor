@@ -4,8 +4,7 @@ import {spawn} from 'node:child_process';
 import {mkdir,readFile,writeFile} from 'node:fs/promises';
 import {resolve,join} from 'node:path';
 const output=resolve(process.env.VISUAL_OUTPUT??'dist/setup-load-failure');await mkdir(output,{recursive:true});
-const native=process.env.VISUAL_ONBOARDING_OPENTUI==='1';
-const report={ok:false,renderer:native?'opentui':'ink',checks:[],screenshots:[],errors:[]};let server,browser,page;
+const report={ok:false,renderer:'ink',checks:[],screenshots:[],errors:[]};let server,browser,page;
 try{
  server=spawn('bun',['tools/visual/server.mjs'],{env:{...process.env,VISUAL_ONBOARDING:'1',VISUAL_OUTPUT:output},stdio:['ignore','pipe','inherit']});
  const url=await new Promise((done,fail)=>{let text='';const timer=setTimeout(()=>fail(Error('Setup bench startup timeout')),15000);server.stdout.on('data',chunk=>{text+=chunk;const match=text.match(/VISUAL_URL=(http[^\s]+)/);if(match){clearTimeout(timer);done(match[1]);}});server.once('exit',code=>{clearTimeout(timer);fail(Error('Bench exited '+code));});});
@@ -15,8 +14,8 @@ try{
  const click=async label=>{await wait(label);const point=await page.evaluate(label=>{const lines=visual.text().split('\n'),row=lines.findIndex(line=>line.includes(label)),col=lines[row].indexOf(label)+1,rect=document.querySelector('.xterm-screen').getBoundingClientRect();return{x:rect.x+(col+.5)*rect.width/visual.terminal.cols,y:rect.y+(row+.5)*rect.height/visual.terminal.rows};},label);await page.mouse.click(point.x,point.y);};
  const shot=async name=>{await page.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));await page.screenshot({path:join(output,name+'.png')});await writeFile(join(output,name+'.txt'),await page.evaluate(()=>visual.text()));report.screenshots.push(name+'.png');};
  await wait('Get started');await click('Choose recommended tools');await wait('Choose your work');
- if(native){await wait('Choose your work · Form');await page.keyboard.press('Alt+Enter');}else await click('Continue');
- await wait('Choose optional tools');if(native)await click('Install and enable');else{for(let i=0;i<7;i++)await page.keyboard.press('Tab');await page.keyboard.press('Enter');}
+ await click('Continue');
+ await wait('Choose optional tools');for(let i=0;i<7;i++)await page.keyboard.press('Tab');await page.keyboard.press('Enter');
  await wait('Apply pending tools: project-checks');
  const identity=JSON.parse(await readFile(join(output,'onboarding-identity.json'),'utf8'));
  const state=JSON.parse(await readFile(join(identity.state,'extensions-state.json'),'utf8'));

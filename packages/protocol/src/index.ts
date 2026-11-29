@@ -3,7 +3,7 @@ export * from "./messages.js";
 export * from "./codec.js";
 export * from "./handshake.js";
 export * from './native.js';
-export {SurfaceGrid} from './grid.js';
+export {SurfaceGrid,retainRenderRow} from './grid.js';
 export type {Segment,Cursor} from './grid.js';
 export {blankCell,styleKey,literalCellText} from './cell.js';
 export type {Cell,StyledCell} from './cell.js';

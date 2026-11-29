@@ -33,7 +33,7 @@ IDs are `<plugin-name>-<local-server-name>`. Cross-owner ID collisions fail load
 {"mcpServers":{"local":{"type":"stdio","command":"node","args":["${PLUGIN_ROOT}/mcp/server.mjs"],"cwd":"${PLUGIN_ROOT}","env":{"MODE":"local"},"timeoutMs":30000}}}
 ```
 
-Only stdio is implemented. `type` may be omitted. `command` is required; args
+For stdio, `type` may be omitted. `command` is required; args
 are strings, env values are strings, timeoutMs is a positive integer <=120000.
 `${PLUGIN_ROOT}` and `${CLAUDE_PLUGIN_ROOT}` expand literally in command, args,
 env values and cwd. Explicit relative cwd resolves against the plugin root;
@@ -41,6 +41,11 @@ without cwd, the gateway retains the project working directory. Config reference
 must resolve inside the package. Declarations are validated before native code
 imports, and structure checks never launch servers. Render-only plugins cannot
 contribute executable MCP servers.
+
+For Streamable HTTP, use `{"type":"http","url":"https://example.com/mcp"}`.
+For legacy HTTP+SSE, use `{"type":"sse","url":"https://example.com/sse"}`.
+Optional `headers` are static strings. Plain HTTP is accepted for loopback
+endpoints. See the [MCP plugin guide](../../../../mcp/README.md) for transport behavior.
 
 The sample server requires Node.js; set an explicitly available runtime when
 necessary. The installed Compositor executable does not bundle a general Node

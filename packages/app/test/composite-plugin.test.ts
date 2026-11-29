@@ -56,7 +56,7 @@ it('manages every component as one marketplace package and disposes MCP processe
   expect(alive(first)).toBe(true);
   // A rejected update must leave every component of the installed version intact.
   await publish('1.0.1');
-  await file(source,'config/servers.json',JSON.stringify({mcpServers:{local:{type:'http',url:'https://example.invalid/mcp'}}}));
+  await file(source,'config/servers.json',JSON.stringify({mcpServers:{local:{type:'http',url:'http://example.invalid/mcp'}}}));
   expect((await core.invokeTool('extension_control',{action:'update',name:'workspace-suite'})).ok).toBe(false);
   expect(JSON.parse(await readFile(join(installed,'plugin.json'),'utf8')).version).toBe('1.0.0');
   expect(await core.invokeTool('suite_probe',{})).toMatchObject({ok:true,output:'SUITE_TOOL_1.0.0'});

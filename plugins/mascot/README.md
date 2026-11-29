@@ -1,6 +1,6 @@
 # Ghost media companion
 
-The optional default plugin plays the original Ghost APNGs inside the human
+The optional default plugin plays the project's original Ghost APNGs inside the human
 message composer. It does not create an agent or a separate tiled window.
 Other plugins can replace it through the shared composer/raster UI contract.
 
@@ -18,15 +18,11 @@ The renderer probes actual capabilities, independently of the file format:
 
 `AGENT_GRAPHICS=auto` is the default. `kitty` explicitly selects Kitty output;
 `sixel` selects SIXEL (cell metrics/background replies are still required for
-safe placement); `off` disables image output. In OpenTUI, the composer also supports Kitty graphics through tmux when
-`allow-passthrough on` is configured and the terminal confirms virtual image
-placement. Unanswered or unsupported probes fall back to status; screen and
-other multiplexer paths remain text-only. SIXEL terminals can answer
-the direct cell-size query, or text-area pixel/cell queries (as VTE does).
-Font-size changes re-query geometry. Direct native image updates bypass React/Ink
-when text and layout are unchanged; tmux composer frames use the negotiated
-virtual-image path. Actual terminal throughput still determines how many frames
-are visible. No FFmpeg executable is needed at runtime.
+safe placement); `off` disables image output. Automatic graphics detection is
+disabled in tmux and screen. SIXEL terminals can answer the direct cell-size
+query, or text-area pixel/cell queries (as VTE does). Font-size changes re-query
+geometry. Pixel updates bypass React/Ink when text and layout are unchanged.
+Actual terminal throughput determines visible playback.
 
 A terminal is a rendering client, not a universally addressable framebuffer.
 Full pixel playback requires a graphics protocol. FFmpeg's libcaca output is
@@ -66,18 +62,6 @@ permits up to 60 redraws/s, while pixel-only updates use the native image path.
 Frame deadlines round up to the next millisecond, and publication that crosses
 a frame boundary schedules a prompt catch-up using the current source time.
 This is not a guarantee of 60 visible fps in every terminal or connection.
-
-The configured OpenTUI frontend selects Kitty or SIXEL only after actual terminal
-capability detection. SIXEL also requires queried pixel geometry, which is
-refreshed after resize. Kitty composer images through tmux require passthrough
-and a successful capability reply. Unsupported protocols, screen, constrained panes,
-`AGENT_GRAPHICS=off`, reduced motion and `NO_COLOR` retain the selected producer's
-compact status instead of substituting block artwork. Pixel subscriptions stop
-in compact mode; activity labels and transient expiry still update. A hidden
-composer yields its media subscription to the visible editor. Removing a selected
-replacement contribution resumes the previous producer without another focus or
-layout action. Physical behavior varies by terminal; negotiated support alone is not a native
-rendering certificate.
 
 The old Ghost source has six frames at 180 ms each (about 5.6 fps). A new renderer
 cannot manufacture missing motion. Supply a higher-frame-rate APNG/GIF for a
@@ -130,8 +114,8 @@ The host owns drafts, focus, submission and dialogs. Native pixels occupy only
 the reserved art rectangle, never the editable text. Slots use stable producer
 registration order: the latest contribution is selected, older producers get
 `ui.visibility` with `visible:false`, and resume when selected again. Image
-motion only runs when the slot is expanded (Ink: >=60 columns, >=24 terminal rows;
-OpenTUI: >=60 columns and >=20 rows of pane content). Text-only
+motion only runs in an expanded slot, which requires at least 60 columns and
+24 terminal rows. Text-only
 attachments remain supported. Plugin `ui.reaction` events and tool/subagent
 activity still select states without influencing the observed action.
 

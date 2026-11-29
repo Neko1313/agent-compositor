@@ -1,6 +1,12 @@
 import { readFile, readdir, realpath, stat, lstat } from "node:fs/promises";
 import { join, dirname, extname } from "node:path";
 import { confinedPath, projectFiles, WorkspaceAccess, type WorkspaceEntry } from "@agent-compositor/tools";
+import type { PathInstructionSection } from "@agent-compositor/core";
+import type { InstructionLoad } from "@agent-compositor/events";
+import { loadClaudeRules, type ClaudeRule } from "./project-rules.js";
+import { expandInstructionImports, type InstructionSource } from "./project-instruction-imports.js";
+import type { InstructionExcludes } from "./project-instruction-excludes.js";
+import { findProjectInstructionScope, type ProjectInstructionScope } from "./project-instruction-scope.js";
 
 const MAX_CONTEXT = 120_000;
 const PREVIEW_BYTES = 16_000;
@@ -12,16 +18,66 @@ function completeInstructions(parts: string[]): string {
     throw new ProjectInstructionsError(`Project instruction limit exceeded (${MAX_CONTEXT} UTF-8 bytes)`);
   return text;
 }
-type InstructionAccess = { resolve?: (path: string) => Promise<string>; authorize?: (path: string) => Promise<void>; signal?: AbortSignal };
+type InstructionAccess = {
+  resolve?: (path: string) => Promise<string>;
+  authorize?: (path: string) => Promise<void>;
+  authorizeImport?: (path: string) => Promise<void>;
+  signal?: AbortSignal;
+  home?: string;
+  triggerPath?: string;
+  startup?: "User" | "Project";
+  exclude?: InstructionExcludes;
+};
+type InstructionText = { text: string; sources: InstructionLoad[] };
+const instructionNames = ["AGENTS.md", "CLAUDE.md", "GEMINI.md", ".claude/CLAUDE.md", "CLAUDE.local.md"];
 const MAX_REFERENCES = 64;
 const IMAGE_BYTES = 10 * 1024 * 1024;
 const TOTAL_IMAGE_BYTES = 32 * 1024 * 1024;
 
-async function instructions(dir: string, access: InstructionAccess = {}): Promise<string> {
-  const parts: string[] = [];
-  for (const name of ["AGENTS.md", "CLAUDE.md", "GEMINI.md"]) {
+async function readInstructionText(path: string, signal?: AbortSignal): Promise<string> {
+  const info = await stat(path);
+  if (!info.isFile()) throw new ProjectInstructionsError(`Project instruction path must be a regular file: ${path}`);
+  if (info.size > MAX_CONTEXT) throw new ProjectInstructionsError(`Project instruction limit exceeded: ${path}`);
+  const data = await readFile(path, { signal });
+  if (data.length > MAX_CONTEXT) throw new ProjectInstructionsError(`Project instruction limit exceeded: ${path}`);
+  const text = data.toString("utf8");
+  if (text.includes("\0") || !Buffer.from(text, "utf8").equals(data))
+    throw new ProjectInstructionsError(`Project instructions require valid UTF-8 text: ${path}`);
+  return text;
+}
+
+async function instructionsWithImports(sources: readonly InstructionSource[], boundary: string, access: InstructionAccess): Promise<InstructionText> {
+  const loads: InstructionLoad[] = [];
+  try {
+    const text = await expandInstructionImports(sources, boundary, {
+      ...access, authorize: access.authorizeImport ?? access.authorize,
+      read: path => readInstructionText(path, access.signal),
+      onLoad(source, parentPath) {
+        loads.push({
+          path: source.path,
+          memoryType: access.startup === "User" ? "User" : source.memoryType ?? "Project",
+          reason: parentPath ? "include" : access.startup ? "session_start" :
+            source.globs ? "path_glob_match" : "nested_traversal",
+          ...(source.globs ? {globs: source.globs} : {}),
+          ...(access.triggerPath ? {triggerPath: access.triggerPath} : {}),
+          ...(parentPath ? {parentPath} : {}),
+        });
+      },
+    }, MAX_CONTEXT);
+    return {text, sources: loads};
+  } catch (error) {
+    access.signal?.throwIfAborted();
+    if (error instanceof ProjectInstructionsError) throw error;
+    throw new ProjectInstructionsError(`Cannot expand project instructions: ${String(error)}`);
+  }
+}
+
+async function instructions(dir: string, boundary: string, access: InstructionAccess, importAccess = access): Promise<InstructionText> {
+  const sources: InstructionSource[] = [];
+  for (const name of instructionNames) {
     access.signal?.throwIfAborted();
     const file = join(dir, name);
+    if (access.exclude?.(file)) continue;
     try {
       await lstat(file);
     } catch (error) {
@@ -29,30 +85,142 @@ async function instructions(dir: string, access: InstructionAccess = {}): Promis
       throw new ProjectInstructionsError(`Cannot inspect project instructions ${file}: ${String(error)}`);
     }
     try {
+      if (access.exclude && access.exclude(await realpath(file))) continue;
       const path = access.resolve ? await access.resolve(file) : await realpath(file);
+      if (access.exclude?.(path)) continue;
       await access.authorize?.(path);
-      const info = await stat(path);
-      if (!info.isFile()) throw new ProjectInstructionsError(`Project instruction path must be a regular file: ${file}`);
-      if (info.size > MAX_CONTEXT) throw new ProjectInstructionsError(`Project instruction limit exceeded: ${file}`);
-      const data = await readFile(path, { signal: access.signal });
-      const text = data.toString("utf8");
-      if (text.includes("\0") || !Buffer.from(text, "utf8").equals(data))
-        throw new ProjectInstructionsError(`Project instructions require valid UTF-8 text: ${file}`);
-      parts.push(`# ${name}\n${text}`);
+      const body = await readInstructionText(path, access.signal);
+      if (body.trim()) sources.push({ path, body, text: `# ${name}\n${body}`,
+        ...(name === "CLAUDE.local.md" ? {memoryType: "Local"} : {}) });
     } catch (error) {
       access.signal?.throwIfAborted();
       if (error instanceof ProjectInstructionsError) throw error;
       throw new ProjectInstructionsError(`Cannot load project instructions ${file}: ${String(error)}`);
     }
   }
-  return completeInstructions(parts);
+  return instructionsWithImports(sources, boundary, importAccess);
 }
-export async function projectInstructions(root: string, globalRoot?: string): Promise<string> {
-  return completeInstructions([
-    globalRoot ? await instructions(globalRoot) : "",
-    await instructions(root),
-    await instructions(join(root, ".agent-compositor")),
-  ]);
+
+async function rulesForDirectory(dir: string, boundary: string, access: InstructionAccess): Promise<ClaudeRule[]> {
+  try {
+    return await loadClaudeRules(dir, {
+      signal: access.signal,
+      exclude: access.exclude,
+      resolve: async file => {
+        const path = await confinedPath(boundary, file);
+        return access.resolve ? access.resolve(path) : realpath(path);
+      },
+      async read(file) {
+        try {
+          await access.authorize?.(file);
+        } catch (error) {
+          access.signal?.throwIfAborted();
+          // Without permission even the rule's path filter is unavailable.
+          return undefined;
+        }
+        return readInstructionText(file, access.signal);
+      },
+    });
+  } catch (error) {
+    access.signal?.throwIfAborted();
+    throw new ProjectInstructionsError(`Cannot load rules under ${dir}: ${String(error)}`);
+  }
+}
+
+function directoriesFor(path: string, boundary: string, directory = false): string[] {
+  const directories: string[] = [];
+  for (let dir = directory ? path : dirname(path); ; dir = dirname(dir)) {
+    directories.push(dir);
+    if (dir === boundary || dir === dirname(dir)) break;
+  }
+  return directories.reverse();
+}
+
+type RuleCache = Map<string, Promise<ClaudeRule[]>>;
+function cachedRules(cache: RuleCache, dir: string, boundary: string, access: InstructionAccess) {
+  const key = JSON.stringify([boundary, dir]);
+  let pending = cache.get(key);
+  if (!pending) {
+    pending = rulesForDirectory(dir, boundary, access).catch(error => {
+      cache.delete(key);
+      throw error;
+    });
+    cache.set(key, pending);
+  }
+  return pending;
+}
+
+export async function projectInstructions(root: string, globalRoot?: string,
+  options: Pick<InstructionAccess, "home" | "authorizeImport" | "exclude" | "signal"> & {
+    scope?: ProjectInstructionScope; onLoads?: (sources: readonly InstructionLoad[]) => void
+  } = {},
+): Promise<string> {
+  const locate = (dir: string) => realpath(dir).catch(error => {
+    if (error.code === "ENOENT") return undefined;
+    throw error;
+  });
+  const sources: InstructionLoad[] = [];
+  const load = async (canonical: string | undefined, startup: "User" | "Project", workspace?: string) => {
+    if (!canonical) return "";
+    const boundary = workspace ?? canonical;
+    const access = { resolve: async (file: string) => realpath(await confinedPath(canonical, file)), exclude: options.exclude, signal: options.signal };
+    const importAccess = { ...options, startup };
+    const direct = await instructions(canonical, boundary, access, importAccess);
+    const rules = await rulesForDirectory(canonical, canonical, access);
+    const unconditional = await instructionsWithImports(rules.filter(rule => !rule.matches), boundary, importAccess);
+    sources.push(...direct.sources, ...unconditional.sources);
+    return completeInstructions([direct.text, unconditional.text]);
+  };
+  const primary = await locate(root);
+  const scope = options.scope ?? (primary ? await findProjectInstructionScope(primary) : undefined);
+  const parts = [globalRoot ? await load(await locate(globalRoot), "User") : ""];
+  if (scope) for (const dir of scope.startupDirectories) parts.push(await load(await locate(dir), "Project", scope.root));
+  const text = completeInstructions(parts);
+  options.onLoads?.(sources);
+  return text;
+}
+
+const nativeRuleCaches = new WeakMap<ReadonlySet<string>, RuleCache>();
+
+function currentInstructionScope(scope: ProjectInstructionScope | undefined, workspace: WorkspaceAccess | undefined) {
+  return scope?.cwd === workspace?.root ? scope : undefined;
+}
+
+function scopedInstructionText(dir: string, body: string): string {
+  return body ? `Project instructions for ${JSON.stringify(dir)}\n${body}` : "";
+}
+
+/** Resolve directory-local instructions in the calling agent's workspace. */
+export async function prepareProjectPathInstructions(
+  projectScope: ProjectInstructionScope,
+  input: { path: string; workspace: WorkspaceAccess; seen: ReadonlySet<string>; signal: AbortSignal;
+    authorize: (path: string) => Promise<void>; exclude?: InstructionExcludes },
+): Promise<PathInstructionSection[]> {
+  const granted = input.workspace.rootFor(input.path);
+  if (!granted) return [];
+  const scope = currentInstructionScope(projectScope, input.workspace);
+  const boundary = scope && granted === scope.cwd ? scope.root : granted;
+  const access = { resolve: boundary === granted ? (file: string) => input.workspace.resolve(file)
+      : async (file: string) => realpath(await confinedPath(boundary, file)),
+    authorize: input.authorize, signal: input.signal,
+    home: input.workspace.home, triggerPath: input.path, exclude: input.exclude };
+  const cache = nativeRuleCaches.get(input.seen) ?? new Map();
+  nativeRuleCaches.set(input.seen, cache);
+  const sections = [];
+  for (const dir of directoriesFor(input.path, boundary)) {
+    const loadedAtStartup = scope?.startupDirectories.has(dir);
+    if (!loadedAtStartup) {
+      const loaded = input.seen.has(dir) ? undefined : await instructions(dir, boundary, access);
+      sections.push({ id: dir, text: scopedInstructionText(dir, loaded?.text ?? ""), sources: loaded?.sources });
+    }
+    for (const rule of await cachedRules(cache, dir, boundary, access)) {
+      if (!(rule.matches ? rule.matches(input.path) : !loadedAtStartup)) continue;
+      const loaded = input.seen.has(rule.id) ? undefined : await instructionsWithImports([rule], boundary, access);
+      sections.push({ id: rule.id, text: scopedInstructionText(dir, loaded?.text ?? ""), sources: loaded?.sources });
+    }
+  }
+  completeInstructions(sections.map(section => section.text));
+  return sections;
 }
 
 /** Select a prefix without splitting a Unicode code point or its UTF-8 encoding. */
@@ -100,35 +268,50 @@ export async function expandReferences(
   options: {
     workspace?: WorkspaceAccess; attach?: (path: string) => Promise<WorkspaceEntry>;
     authorize?: (path: string) => Promise<void>; signal?: AbortSignal;
+    authorizeInstructions?: (path: string) => Promise<void>;
+    /** Return discovered instructions as host context instead of inline previews. */
+    separateInstructions?: { scope?: ProjectInstructionScope };
+    omitProjectInstructions?: boolean;
+    excludeInstructions?: InstructionExcludes;
     /** Text preview budget, excluding the submitted prompt and complete instructions. */
     maxBytes?: number;
   } = {}
-): Promise<{ text: string; images: { mimeType: string; data: string }[] }> {
+): Promise<{ text: string; images: { mimeType: string; data: string }[]; pathInstructions?: PathInstructionSection[] }> {
   options.signal?.throwIfAborted();
   const budget = options.maxBytes ?? PREVIEW_BYTES;
   if (!Number.isSafeInteger(budget) || budget < 256 || budget > MAX_CONTEXT)
     throw new Error(`Reference preview maxBytes must be an integer between 256 and ${MAX_CONTEXT}`);
   const images: { mimeType: string; data: string }[] = [];
   if (text.length >= MAX_CONTEXT) return { text, images };
-  const records: Preview[] = [], dirs = new Set<string>(), rules: string[] = [];
+  const records: Preview[] = [], loaded = new Set<string>(), rules: PathInstructionSection[] = [];
+  const ruleCache: RuleCache = new Map();
   const resolvePath = (name: string) => options.workspace
     ? options.workspace.resolve(name)
     : confinedPath(root, name).then(path => realpath(path));
   let totalImageBytes = 0, referenceCount = 0, deferred = false;
   async function addInstructions(path: string, directory: boolean) {
-    const boundary = options.workspace ? options.workspace.rootFor(path) : await realpath(root);
-    if (!boundary) return; // A single external file grant does not include its parent.
-    let dir = directory ? path : dirname(path);
-    while (true) {
-      if (dirs.has(dir)) break;
-      dirs.add(dir);
-      const value = await instructions(dir, { resolve: resolvePath, authorize: options.authorize, signal: options.signal });
-      if (value) {
-        rules.push(value);
-        completeInstructions(rules);
+    const granted = options.workspace ? options.workspace.rootFor(path) : await realpath(root);
+    if (!granted) return; // A single external file grant does not include its parent.
+    const scope = currentInstructionScope(options.separateInstructions?.scope, options.workspace);
+    const boundary = scope && granted === scope.cwd ? scope.root : granted;
+    const access = { resolve: boundary === granted ? resolvePath : async (file: string) => realpath(await confinedPath(boundary, file)),
+      authorize: options.authorizeInstructions ?? options.authorize, signal: options.signal,
+      home: options.workspace?.home, triggerPath: path, exclude: options.excludeInstructions };
+    for (const dir of directoriesFor(path, boundary, directory)) {
+      const loadedAtStartup = scope?.startupDirectories.has(dir);
+      const append = (id: string, {text, sources}: InstructionText) => {
+        loaded.add(id);
+        if (text) rules.push({ id, text: options.separateInstructions ? scopedInstructionText(dir, text) : text, sources });
+      };
+      if (!loadedAtStartup && !loaded.has(dir)) {
+        const value = await instructions(dir, boundary, access);
+        append(dir, value);
       }
-      if (dir === boundary || dir === dirname(dir)) break;
-      dir = dirname(dir);
+      for (const rule of await cachedRules(ruleCache, dir, boundary, access)) {
+        if (loaded.has(rule.id) || !(rule.matches ? rule.matches(path, directory) : !loadedAtStartup)) continue;
+        append(rule.id, await instructionsWithImports([rule], boundary, access));
+      }
+      completeInstructions(rules.map(rule => rule.text));
     }
   }
   for (const match of text.matchAll(/(?:^|\s)@(?:"((?:\\.|[^"\\])*)"|'([^']*)'|([^\s"']+))/g)) {
@@ -148,7 +331,7 @@ export async function expandReferences(
       const info = await stat(path);
       await options.authorize?.(path);
       options.signal?.throwIfAborted();
-      await addInstructions(path, info.isDirectory());
+      if (!options.omitProjectInstructions) await addInstructions(path, info.isDirectory());
       if (info.isDirectory()) {
         const all = await projectFiles(path, 201);
         records.push({ kind: "directory", header: `Directory @${name} (absolute path ${JSON.stringify(path)}):`, files: all.slice(0, 200), truncated: all.length > 200 });
@@ -195,7 +378,8 @@ export async function expandReferences(
   const available = budget - bytes(limitNotice);
   const firstPass = render(available);
   const previews = firstPass.omitted ? render(available - bytes(footer)).text + footer : firstPass.text;
-  const instructionText = completeInstructions(rules);
+  if (options.separateInstructions) return { text: text + previews + limitNotice, images, pathInstructions: rules };
+  const instructionText = completeInstructions(rules.map(rule => rule.text));
   return { text: text + (instructionText ? "\n" + instructionText : "") + previews + limitNotice, images };
 }
 

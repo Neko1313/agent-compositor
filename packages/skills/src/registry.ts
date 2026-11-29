@@ -1,5 +1,12 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
+import { StringDecoder } from 'node:string_decoder';
+
+const HEADER_BYTES = 64 * 1024;
+const DESCRIPTION_CHARS = 1536;
+const DEFAULT_INDEX_CHARS = 8192;
+const indexHeading = 'Available skills (load with the skills tool):';
+const searchHint = 'Use skills with query to find more skills or longer descriptions.';
 
 /** Compact descriptor — safe to show the model in a system prompt. */
 export interface SkillSummary {
@@ -9,6 +16,8 @@ export interface SkillSummary {
   location: string;
   /** which source tier provided it */
   source: string;
+  /** Available to explicit user operations only. */
+  manualOnly?: true;
 }
 
 /** Full body, loaded on demand (progressive disclosure). */
@@ -25,50 +34,45 @@ export interface SkillRegistryConfig {
    * `<skill-name>/SKILL.md` entries (or loose `*.md` files).
    * Earlier sources shadow later ones by name (workspace wins).
    */
-  sources: { name: string; dir: string }[];
-}
-
-interface ParsedSkill {
-  summary: SkillSummary;
-  detail: SkillDetail;
+  sources: { name: string; dir: string; boundary?: string; transformBody?: (body: string) => string }[];
 }
 
 /**
- * Skill registry. Discovery reads ONLY frontmatter (name/description) —
+ * Skill registry. Discovery reads a bounded prefix for frontmatter.
  * full bodies stay on disk until load() asks for them, mirroring the
  * progressive-disclosure pattern: the model sees a compact index, and
  * pulling a full skill is an explicit, observable action.
  */
 export class SkillRegistry {
-  private cache = new Map<string, ParsedSkill>();
-
   constructor(private config: SkillRegistryConfig) {}
 
   /** Scan all sources; returns compact summaries, first-source-wins by name. */
-  async list(): Promise<SkillSummary[]> {
+  async list(signal?: AbortSignal): Promise<SkillSummary[]> {
     const found = new Map<string, SkillSummary>();
     for (const source of this.config.sources) {
-      for (const skill of await this.scanSource(source)) {
-        if (!found.has(skill.summary.name)) found.set(skill.summary.name, skill.summary);
+      for await (const file of this.skillFiles(source, signal)) {
+        const skill = await this.readSkill(file, source, signal);
+        if (skill && !found.has(skill.name)) found.set(skill.name, skill);
       }
     }
     return [...found.values()].sort((a, b) => a.name.localeCompare(b.name));
   }
 
   /** Load the full body; throws if the skill does not exist anywhere. */
-  async load(name: string): Promise<SkillDetail> {
+  async load(name: string, signal?: AbortSignal): Promise<SkillDetail> {
     for (const source of this.config.sources) {
-      const parsed = await this.scanSource(source);
-      const match = parsed.find((p) => p.summary.name === name);
-      if (match) return match.detail;
+      for await (const file of this.skillFiles(source, signal)) {
+        const match = await this.readSkill(file, source, signal, name);
+        if (match && 'body' in match) return match;
+      }
     }
     throw new Error(`skill not found: ${name}`);
   }
 
   /** Keyword scoring over name+description; poor-man's retrieval. */
-  async search(query: string, limit = 5): Promise<SkillSummary[]> {
+  async search(query: string, limit = 5, signal?: AbortSignal, modelOnly = false): Promise<SkillSummary[]> {
     const terms = tokenize(query);
-    const all = await this.list();
+    const all = (await this.list(signal)).filter(skill => !modelOnly || !skill.manualOnly);
     const scored = all
       .map((s) => {
         const hay = tokenize(`${s.name} ${s.description}`);
@@ -84,70 +88,142 @@ export class SkillRegistry {
   }
 
   /** Render the compact index for system-prompt injection. */
-  async renderIndex(): Promise<string> {
-    const all = await this.list();
+  async renderIndex(signal?: AbortSignal, maxCharacters = DEFAULT_INDEX_CHARS): Promise<string> {
+    const all = (await this.list(signal)).filter(skill => !skill.manualOnly);
     if (all.length === 0) return "";
-    const lines = all.map((s) => `- ${s.name}: ${s.description}`);
-    return `Available skills (load with the skills tool):\n${lines.join("\n")}`;
+    const entries = all.map(({name, description}) => ({ name: `- ${name}`, description: oneLine(description) }));
+    const lines = entries.map(({name, description}) => `${name}: ${clipText(description, DESCRIPTION_CHARS)}`);
+    const fullLength = lines.reduce((length, line) => length + 1 + line.length, indexHeading.length);
+    if (fullLength <= maxCharacters && entries.every(({description}) => description.length <= DESCRIPTION_CHARS)) {
+      return [indexHeading, ...lines].join('\n');
+    }
+
+    const heading = `${indexHeading}\n${searchHint}`;
+    if (heading.length >= maxCharacters) return clipText(searchHint, maxCharacters);
+    let remaining = maxCharacters - heading.length;
+    const visible = entries.filter(entry => {
+      const cost = entry.name.length + 1;
+      if (cost > remaining) return false;
+      remaining -= cost;
+      return true;
+    });
+    const compact = visible.map(({name, description}, index) => {
+      const share = Math.floor(remaining / (visible.length - index));
+      if (share <= 2) return name;
+      const shortened = clipText(description, Math.min(DESCRIPTION_CHARS, share - 2));
+      remaining -= shortened.length + 2;
+      return `${name}: ${shortened}`;
+    });
+    return [heading, ...compact].join('\n');
   }
 
-  private async scanSource(source: { name: string; dir: string }): Promise<ParsedSkill[]> {
+  private async *skillFiles(source: SkillRegistryConfig['sources'][number], signal?: AbortSignal) {
+    signal?.throwIfAborted();
     let entries: string[] = [];
     try {
       entries = await fs.readdir(source.dir);
     } catch {
-      return []; // missing directory is not an error
+      signal?.throwIfAborted();
+      return;
     }
-    const out: ParsedSkill[] = [];
     for (const entry of entries.sort()) {
+      signal?.throwIfAborted();
       const full = path.join(source.dir, entry);
       const stat = await fs.stat(full).catch(() => undefined);
       if (!stat) continue;
-      if (stat.isDirectory()) {
-        const skill = await this.readSkillMd(path.join(full, "SKILL.md"), source.name);
-        if (skill) out.push(skill);
-      } else if (entry.endsWith(".md")) {
-        const skill = await this.readSkillMd(full, source.name);
-        if (skill) out.push(skill);
-      }
+      if (stat.isDirectory()) yield path.join(full, "SKILL.md");
+      else if (entry.endsWith(".md")) yield full;
     }
-    return out;
   }
 
-  private async readSkillMd(file: string, sourceName: string): Promise<ParsedSkill | undefined> {
-    let raw: string;
+  private async readSkill(
+    file: string, source: SkillRegistryConfig['sources'][number], signal?: AbortSignal, name?: string,
+  ): Promise<SkillSummary | SkillDetail | undefined> {
+    let handle: fs.FileHandle | undefined;
     try {
-      raw = await fs.readFile(file, "utf8");
+      const canonical = source.boundary ? await fs.realpath(file) : file;
+      if (source.boundary) {
+        const relative = path.relative(source.boundary, canonical);
+        if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) return;
+      }
+      if (!(await fs.stat(canonical)).isFile()) return;
+      handle = await fs.open(canonical, 'r');
+      if (!(await handle.stat()).isFile()) return;
+      const { frontmatter } = splitFrontmatter(await readHeader(handle, signal));
+      const summary = skillSummary(frontmatter, file, source.name);
+      if (name === undefined || summary?.name !== name) return name === undefined ? summary : undefined;
+      const { frontmatter: loaded, body } = splitFrontmatter(await handle.readFile({encoding: 'utf8', signal}));
+      const current = skillSummary(loaded, file, source.name);
+      if (current?.name === name) {
+        return { ...current, body: (source.transformBody?.(body) ?? body).trim(), frontmatter: loaded };
+      }
     } catch {
-      return undefined;
+      signal?.throwIfAborted();
+    } finally {
+      await handle?.close();
     }
-    const { frontmatter, body } = splitFrontmatter(raw);
-    const name = frontmatter.name ?? path.basename(path.dirname(file));
-    if (!frontmatter.description) return undefined; // a skill without a description is invisible
-    const summary: SkillSummary = { name, description: frontmatter.description, location: file, source: sourceName };
-    const detail: SkillDetail = { ...summary, body: body.trim(), frontmatter };
-    const parsed = { summary, detail };
-    this.cache.set(name, parsed);
-    return parsed;
   }
 }
 
+function skillSummary(frontmatter: Record<string, string>, file: string, source: string): SkillSummary | undefined {
+  const name = frontmatter.name ?? path.basename(path.dirname(file));
+  if (!frontmatter.description) return;
+  return { name, description: frontmatter.description, location: file, source,
+    ...(isManualSkill(frontmatter) ? { manualOnly: true } : {}) };
+}
+
+export function isManualSkill(frontmatter: Record<string, unknown> | undefined): boolean {
+  const value = frontmatter?.['disable-model-invocation'];
+  return value === true || (typeof value === 'string' && /^(?:true|'true'|"true")$/i.test(value.trim()));
+}
+
+function oneLine(text: string): string {
+  return text.replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, ' ').trim();
+}
+
+export function skillDescription(text: string): string {
+  return clipText(oneLine(text), DESCRIPTION_CHARS);
+}
+
+function clipText(text: string, max: number): string {
+  if (max <= 0) return '';
+  if (text.length <= max) return text;
+  return text.slice(0, max - 1).replace(/[\uD800-\uDBFF]$/u, '') + '…';
+}
+
+async function readHeader(file: fs.FileHandle, signal?: AbortSignal): Promise<string> {
+  const buffer = Buffer.allocUnsafe(4096);
+  const decoder = new StringDecoder('utf8');
+  let length = 0, text = '';
+  while (length < HEADER_BYTES) {
+    signal?.throwIfAborted();
+    const {bytesRead} = await file.read(buffer, 0, Math.min(buffer.length, HEADER_BYTES - length), length);
+    length += bytesRead;
+    text += bytesRead ? decoder.write(buffer.subarray(0, bytesRead)) : decoder.end();
+    if (!/^\uFEFF?---[ \t]*(?:\r?\n|\r?$)/.test(text)) return '';
+    if (/\n---[ \t]*\r?\n/.test(text) || bytesRead === 0) return text;
+  }
+  return '';
+}
+
 export function splitFrontmatter(raw: string): { frontmatter: Record<string, string>; body: string } {
-  if (!raw.startsWith("---\n")) return { frontmatter: {}, body: raw };
-  const end = raw.indexOf("\n---", 4);
-  if (end === -1) return { frontmatter: {}, body: raw };
+  const opening = /^\uFEFF?---[ \t]*\r?\n/.exec(raw);
+  if (!opening) return { frontmatter: {}, body: raw };
+  const rest = raw.slice(opening[0].length);
+  const end = /^---[ \t]*(?=\r?\n|$)/m.exec(rest);
+  if (!end) return { frontmatter: {}, body: raw };
   const frontmatter: Record<string, string> = {};
-  for (const line of raw.slice(4, end).split("\n")) {
+  for (const line of rest.slice(0, end.index).split(/\r?\n/)) {
     const idx = line.indexOf(":");
     if (idx === -1) continue;
     frontmatter[line.slice(0, idx).trim()] = line.slice(idx + 1).trim();
   }
-  return { frontmatter, body: raw.slice(end + 4) };
+  return { frontmatter, body: rest.slice(end.index + end[0].length) };
 }
 
 function tokenize(text: string): string[] {
   return text
     .toLowerCase()
-    .split(/[^a-z0-9\u0430-\u044f\u0451]+/u)
+    .split(/[^\p{L}\p{N}]+/u)
     .filter((t) => t.length > 1);
 }

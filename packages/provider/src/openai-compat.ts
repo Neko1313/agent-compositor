@@ -1,4 +1,5 @@
 import { postJson, type TransportConfig } from "./transport.js";
+import { httpFailureDetails, providerFailure } from "./failure.js";
 import type {
   ChatMessage,
   ChatToolCall,
@@ -77,11 +78,11 @@ export class OpenAICompatProvider implements ModelProvider {
     const response = await this.post({ ...req, signal }, model);
     if (!response.ok) {
       const body = await response.text().catch(() => "");
-      yield {
-        type: "finish",
-        reason: "error",
-        error: `HTTP ${response.status}: ${body.slice(0, 500)}`,
-      };
+      yield providerFailure(
+        `HTTP ${response.status}: ${body.slice(0, 500)}`,
+        httpFailureDetails(body),
+        response.status,
+      );
       return;
     }
     if (!response.body) {
@@ -102,11 +103,7 @@ export class OpenAICompatProvider implements ModelProvider {
         signal
       )) {
         if (payload.error) {
-          yield {
-            type: "finish",
-            reason: "error",
-            error: payload.error.message ?? "stream error",
-          };
+          yield providerFailure(payload.error.message ?? "stream error", payload.error);
           return;
         }
         const choice = payload.choices?.[0];
@@ -190,6 +187,7 @@ export class OpenAICompatProvider implements ModelProvider {
   }
 
   private async post(req: CompletionRequest, model: string): Promise<Response> {
+    const effort = req.reasoningEffort ?? this.config.reasoningEffort;
     return postJson(
       `${this.config.baseUrl.replace(/\/$/, "")}/chat/completions`,
       {
@@ -204,9 +202,7 @@ export class OpenAICompatProvider implements ModelProvider {
         messages: req.messages.map(toWire),
         tools: req.tools.length ? req.tools.map(toWireTool) : undefined,
         ...(req.toolChoice === 'none' ? {tool_choice: 'none'} : {}),
-        ...(this.config.reasoningEffort
-          ? { reasoning_effort: this.config.reasoningEffort }
-          : {}),
+        ...(effort ? { reasoning_effort: effort } : {}),
       },
       { authorization: `Bearer ${this.config.apiKey}`, ...this.config.headers },
       req.signal,
@@ -220,7 +216,7 @@ function toWire(message: ChatMessage): Record<string, unknown> {
     return {
       role: "tool",
       tool_call_id: message.toolCallId,
-      content: message.content,
+      content: message.images?.length ? message.content + '\nThis adapter returned the text description only.' : message.content,
     };
   }
   if (message.role === "assistant" && message.toolCalls?.length) {

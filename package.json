@@ -1,6 +1,6 @@
 {
   "name": "agent-compositor",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "private": true,
   "type": "module",
   "description": "Open runtime for LLM CLI agents: core, swappable renderers, plugin contracts.",
@@ -10,6 +10,7 @@
     "website"
   ],
   "scripts": {
+    "postinstall": "patch-package --error-on-fail",
     "docs:dev": "node tools/docs/dev.mjs",
     "docs:build": "npm run build -w @agent-compositor/docs",
     "docs:serve": "npm run serve -w @agent-compositor/docs",
@@ -26,30 +27,8 @@
     "install:defaults": "node -e \"fs.cpSync('plugins', require('os').homedir() + '/.agent-compositor/plugins', {recursive: true})\"",
     "visual:serve": "bun tools/visual/server.mjs",
     "visual:performance": "node tools/visual/performance-check.mjs",
-    "opentui:preview": "bun tools/visual/opentui-sample.ts",
-    "visual:opentui-ghost": "bun tools/visual/opentui-ghost-check.mjs",
-    "visual:opentui": "node tools/visual/opentui-check.mjs",
-    "visual:opentui-wire": "node tools/visual/opentui-wire-check.mjs",
-    "visual:opentui-child": "node tools/visual/opentui-child-check.mjs",
-    "visual:opentui-btw": "node tools/visual/opentui-btw-check.mjs",
-    "visual:opentui-main-draft": "node tools/visual/opentui-main-draft-check.mjs",
-    "visual:opentui-agent-drafts": "node tools/visual/opentui-agent-drafts-check.mjs",
-    "visual:opentui-resources": "node tools/visual/opentui-resources-check.mjs",
     "visual:ink-input-recovery": "node tools/visual/ink-input-recovery-check.mjs",
     "visual:ink-background": "node tools/visual/ink-background-check.mjs",
-    "visual:opentui-app": "node tools/visual/opentui-app-check.mjs",
-    "visual:opentui-managers": "node tools/visual/opentui-managers-check.mjs",
-    "visual:opentui-navigation": "node tools/visual/opentui-navigation-check.mjs",
-    "visual:opentui-cancellation": "node tools/visual/opentui-cancellation-check.mjs",
-    "visual:opentui-requests": "node tools/visual/opentui-requests-check.mjs",
-    "visual:opentui-controllers": "node tools/visual/opentui-controllers-check.mjs",
-    "visual:opentui-editor": "node tools/visual/opentui-editor-check.mjs",
-    "visual:opentui-workspace-controllers": "node tools/visual/opentui-workspace-controllers-check.mjs",
-    "visual:opentui-conversation-copies": "node tools/visual/opentui-conversation-copies-check.mjs",
-    "visual:opentui-appearance": "node tools/visual/opentui-appearance-check.mjs",
-    "visual:opentui-render": "node tools/visual/opentui-render-check.mjs",
-    "visual:opentui-windows": "node tools/visual/opentui-windows-check.mjs",
-    "visual:opentui-inputs": "node tools/visual/opentui-inputs-check.mjs",
     "visual:check": "node tools/visual/check.mjs",
     "visual:windows": "node tools/visual/window-controls-check.mjs",
     "eval": "bun tools/evals/run.ts",
@@ -99,12 +78,18 @@
     "plugin:gate": "bun tools/plugins/gate.ts"
   },
   "overrides": {
-    "@docusaurus/core": { "tinypool": "^2.2.0" },
+    "@docusaurus/core": {
+      "tinypool": "^2.2.0"
+    },
     "serialize-javascript": "^7.1.4",
-    "sockjs": { "uuid": "^11.1.1" }
+    "sockjs": {
+      "uuid": "^11.1.1"
+    }
   },
   "devDependencies": {
+    "@ag-ui/client": "1.0.5",
     "@types/node": "^26.6.6",
+    "@types/omggif": "^1.0.5",
     "@types/upng-js": "^2.1.5",
     "@vitest/coverage-v8": "^5.1.0",
     "@xterm/addon-unicode11": "^0.9.0",
@@ -114,10 +99,15 @@
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
     "vitest": "^5.1.0",
-    "zod": "^4.6.7",
-    "@types/omggif": "^1.0.5"
+    "zod": "^4.6.7"
   },
   "engines": {
     "node": ">=22.19.0"
+  },
+  "dependencies": {
+    "@jitl/quickjs-singlefile-cjs-release-sync": "0.32.0",
+    "acorn": "8.19.0",
+    "patch-package": "8.0.1",
+    "quickjs-emscripten-core": "0.32.0"
   }
 }

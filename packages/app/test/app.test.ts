@@ -3,7 +3,9 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Writable, Readable } from "node:stream";
-import { ScriptedProvider } from "@agent-compositor/core";
+import { AgentCore, replayTranscript, ScriptedProvider } from "@agent-compositor/core";
+import { ProjectStorage } from "@agent-compositor/config";
+import { SessionStore } from "@agent-compositor/session";
 import { runRepl } from "@agent-compositor/cli";
 import {buildAppWithPlugins as buildApp} from "./plugin-fixture.js";
 import { main } from "../src/main.js";
@@ -14,6 +16,63 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   await fs.rm(tmp, { recursive: true, force: true });
+});
+
+describe('launch-time MCP configuration', () => {
+  it.each([false, true])('loads MCP files and inline settings with strict=%s', async strict => {
+    const server = path.join(tmp, 'fixture.cjs');
+    const configPath = path.join(tmp, 'override.json');
+    await fs.writeFile(server, `const {createInterface}=require('node:readline');
+createInterface({input:process.stdin}).on('line',line=>{
+ const {id,method,params}=JSON.parse(line);
+ if(id===undefined)return;
+ const result=method==='initialize'?{protocolVersion:params.protocolVersion,capabilities:{tools:{}},serverInfo:{name:'fixture',version:'1'}}
+  :{tools:[{name:process.argv[2],inputSchema:{type:'object'}}]};
+ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id,result})+'\\n');
+});`);
+    const command = (label: string) => ({command: process.execPath, args: [server, label]});
+    await fs.writeFile(configPath, JSON.stringify({mcpServers: {picked: command('file'), extra: command('extra')}}));
+    await fs.writeFile(path.join(tmp, 'agent-compositor.json'), JSON.stringify({enabledPlugins: ['mcp'],
+      agent: {projectContext: false, verifyCompletion: false}, permissions: {rules: [{tool: 'mcp_call', decision: 'allow'}]},
+    }));
+    const env = {HOME: tmp, AGENT_MCP_CONFIG: strict ? '{malformed fixture' : JSON.stringify({mcpServers: {
+      inherited: command('inherited'), picked: {type: 'http', url: 'https://retired.invalid/mcp'},
+    }})};
+    const provider = new ScriptedProvider([{toolCalls: [{name: 'mcp_call', args: {action: 'list'}}]}, {text: 'Listed MCP tools'}]);
+    let output = '';
+    const stdout = new Writable({write(chunk, _encoding, done) {output += chunk; done();}});
+    expect(await main({cwd: tmp, env, provider, stdout: stdout as NodeJS.WriteStream, argv: [
+      '--plugins', path.resolve('plugins/mcp'), '--mcp-config', 'override.json', '--mcp-config',
+      JSON.stringify({mcpServers: {picked: command('inline')}}), ...(strict ? ['--strict-mcp-config'] : []),
+      '--prompt', 'List the configured MCP tools',
+    ]})).toBe(0);
+    expect(output).toContain('Listed MCP tools');
+    const result = provider.requests[1].messages.find(message => message.role === 'tool')!;
+    expect(JSON.parse(result.content).servers).toEqual((strict ? ['picked', 'extra'] : ['inherited', 'picked', 'extra'])
+      .map(name => ({name, tools: [{name: name === 'picked' ? 'inline' : name, inputSchema: {type: 'object'}}]})));
+  });
+
+  it('rejects malformed explicit MCP settings before invoking the model and omits configuration values from the error', async () => {
+    const provider = new ScriptedProvider([]);
+    let output = '';
+    const stdout = new Writable({write(chunk, _encoding, done) {output += chunk; done();}});
+    expect(await main({cwd: tmp, env: {HOME: tmp}, provider, stdout: stdout as NodeJS.WriteStream, argv: [
+      '--mcp-config', '{"mcpServers":{"invalid":{"private":"DO_NOT_PRINT"}}}', '--prompt', 'Test',
+    ]})).toBe(2);
+    expect(output).toContain('Invalid --mcp-config source');
+    expect(output).not.toContain('DO_NOT_PRINT');
+    expect(provider.requests).toHaveLength(0);
+  });
+
+  it('replaces inherited, contributed and project servers in strict mode even when the explicit map is empty', async () => {
+    const storage = new ProjectStorage(tmp, {HOME: tmp, AGENT_MCP_CONFIG: '{invalid fixture'});
+    storage.contributions['mcp.json'] = {mcpServers: {bundled: {command: 'node'}}};
+    storage.inheritedSettings = async () => { throw Error('Strict configuration must not read inherited settings'); };
+    await fs.mkdir(path.join(tmp, '.agent-compositor'));
+    await fs.writeFile(path.join(tmp, '.agent-compositor', 'mcp.json'), '{invalid fixture');
+    storage.mcpOverrides = {servers: {}, strict: true};
+    expect(await storage.config('mcp.json')).toEqual({mcpServers: {}});
+  });
 });
 
 async function makePlugin(dir: string, name: string, hooksSrc: string) {
@@ -141,6 +200,122 @@ describe("configured app features", () => {
     expect(provider.requests[0].messages.filter(m=>m.role==='system').map(m=>m.content).join('\n')).toContain("demo: Example workflow");
     expect(core.getMessages().find(m => m.role === "tool")?.content).toContain("Follow these steps");
   });
+
+  it("finds skills outside the prompt budget and keeps manual skills out of model calls", async () => {
+    const root = path.join(tmp, ".agents/skills");
+    await fs.mkdir(root, {recursive: true});
+    await fs.writeFile(path.join(tmp, "agent-compositor.json"), JSON.stringify({
+      enabledPlugins: [], agent: { skillListingChars: 256, projectContext: false, verifyCompletion: false },
+    }));
+    const save = (name: string, description: string, body: string, manual = false) => fs.writeFile(
+      path.join(root, name + '.md'),
+      `---\nname: ${name}\ndescription: ${description}\n${manual ? 'disable-model-invocation: "true"\n' : ''}---\n${body}`,
+    );
+    await Promise.all([
+      ...Array.from({length: 17}, (_, index) => save(`guide-${index}-maintenance`, 'Routine checks', 'Fixture')),
+      save('zzz-audit', 'Reconcile ledger imports', 'Audit the selected ledger.'),
+      save('manual-audit', 'Reconcile ledger by hand', 'MANUAL_FIXTURE_BODY', true),
+    ]);
+    const provider = new ScriptedProvider([
+      { toolCalls: [{ name: "skills", args: { query: "reconcile ledger" } }] },
+      { toolCalls: [{ name: "skills", args: { name: "manual-audit" } }] },
+      { toolCalls: [{ name: "skills", args: { name: "zzz-audit" } }] },
+      { text: "Loaded the audit procedure." },
+    ]);
+    const app = await buildApp({cwd: tmp, env: {HOME: tmp}, provider, agentHub: false});
+    try {
+      const core = app.createCore(async () => false);
+      await core.submit("Find the procedure for ledger imports.");
+      const system = provider.requests[0].messages.filter(message => message.role === 'system').map(message => message.content).join('\n');
+      expect(system).toContain('Use skills with query');
+      expect(system).not.toMatch(/zzz-audit|manual-audit/);
+      const outputs = core.getMessages().filter(message => message.role === 'tool').map(message => message.content);
+      expect(JSON.parse(outputs[0])).toEqual([{name:'zzz-audit', description:'Reconcile ledger imports'}]);
+      expect(outputs[1]).toContain('requires explicit user invocation');
+      expect(outputs[1]).not.toContain('MANUAL_FIXTURE_BODY');
+      expect(outputs[2]).toContain('Audit the selected ledger.');
+      expect(await core.invokeUserTool('skills', {name:'manual-audit'}))
+        .toMatchObject({ok:true, output:{body:'MANUAL_FIXTURE_BODY'}});
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("loads an explicitly selected manual skill in the user turn and checks policy before the model runs", async () => {
+    const root = path.join(tmp, ".agents/skills");
+    await fs.mkdir(root, {recursive: true});
+    await fs.writeFile(path.join(root, "manual-audit.md"),
+      '---\nname: manual-audit\ndescription: Manual reconciliation procedure\ndisable-model-invocation: true\n---\nPRIVATE_AUDIT_PROCEDURE');
+    const config = {enabledPlugins: [], agent: {
+      deferredTools: ['skills'], projectContext: false, fileReferences: false, verifyCompletion: false,
+    }};
+    const provider = new ScriptedProvider([{text: 'Audit complete.'}, {text:'Agent follow-up.'}]);
+    const app = await buildApp({cwd: tmp, env: {HOME: tmp}, provider, fixedConfig: config, agentHub: false});
+    try {
+      const core = app.createCore(async () => false);
+      expect(app.commands()).toContainEqual(expect.objectContaining({name: '/skill'}));
+      const reviewed: unknown[] = [];
+      let enterReview!: () => void;
+      const reviewEntered = new Promise<void>(resolve => {enterReview=resolve;});
+      core.host.registerPlugin({name:'review-manual-skill', version:'1.0.0', trust:'trusted'}, {
+        'prompt.expansion.prepare': async (event, $) => {
+          reviewed.push(event);
+          if (event.args === 'Unapproved task') return {drop:'Manual skill expansion denied'};
+          if (event.args === 'Interrupted task') {
+            enterReview();
+            await new Promise<void>(resolve => $.signal.addEventListener('abort',()=>resolve(),{once:true}));
+            return;
+          }
+          return $.next({...event, additionalContext:['Review the fixture results first.']});
+        },
+      });
+      const blocked = '/skill manual-audit Unapproved task';
+      await core.submit(blocked);
+      expect(provider.requests).toHaveLength(0);
+      const {events} = await app.store.load(core.sessionId,tmp);
+      expect(events).toContainEqual(expect.objectContaining({type:'prompt.dropped',text:blocked}));
+      expect(replayTranscript(events).some(message=>message.content.includes('Unapproved task'))).toBe(false);
+      expect(events.some(event=>event.type==='tool.call' || event.type==='turn.start')).toBe(false);
+      const command = '/skill manual-audit Inspect fixture ledger';
+      await core.submit(command);
+      expect(core.failure).toBeUndefined();
+      const request = provider.requests[0];
+      expect(request.messages.find(message => message.role === 'user')?.content).toContain('Inspect fixture ledger');
+      expect(request.messages.find(message => message.role === 'user')?.content).toContain('Review the fixture results first.');
+      expect(reviewed[1]).toMatchObject({kind:'slash_command', name:'manual-audit', source:'skill', args:'Inspect fixture ledger', text:command});
+      expect(request.messages.find(message => message.role === 'tool' && message.name === 'skills')?.content)
+        .toContain('PRIVATE_AUDIT_PROCEDURE');
+      expect(request.tools.some(tool => tool.name === 'skills')).toBe(false);
+      expect(core.getMessages().find(message => message.role === 'user')?.userRequest).toBe(command);
+
+      core.host.registerPlugin({name:'deny-manual-audit', version:'1.0.0', trust:'trusted'}, {
+        'tool.check': event => event.tool === 'skills' ? {decision:'deny', reason:'Skill policy fixture'} : undefined,
+      });
+      await core.submit(command);
+      expect(core.failure).toContain('Skill policy fixture');
+      expect(provider.requests).toHaveLength(1);
+
+      await core.submit('/skill manual-audit Agent follow-up', 'agent');
+      expect(provider.requests).toHaveLength(2);
+      expect(reviewed).toHaveLength(3);
+      expect(provider.requests[1].messages.at(-1)?.content).toBe('/skill manual-audit Agent follow-up');
+
+      const interrupted = '/skill manual-audit Interrupted task';
+      const pending = core.submit(interrupted);
+      await reviewEntered;
+      core.interrupt();
+      await pending;
+      expect(provider.requests).toHaveLength(2);
+      const saved = await app.store.load(core.sessionId,tmp);
+      const resumed = AgentCore.resume({cwd:tmp,provider:new ScriptedProvider([])},saved.events);
+      try {
+        expect(resumed.getRecoveredInputs().map(item=>item.text)).toEqual([interrupted]);
+        expect(resumed.getMessages().some(message=>message.content.includes('Interrupted task'))).toBe(false);
+      } finally { await resumed.close(); }
+    } finally {
+      await app.close();
+    }
+  });
   it("applies config permissions and supports explicit compaction with resumable tail", async () => {
     await fs.writeFile(path.join(tmp, "agent-compositor.json"), JSON.stringify({ permissions: { rules: [{ tool: "exec", decision: "deny" }] } }));
     const provider = new ScriptedProvider([
@@ -177,7 +352,8 @@ describe("command discovery", () => {
     const metadata = { name: "custom", version: "1.0.0", trust: "trusted", commands: [{ name: "/custom", description: "Custom action" }] };
     await fs.writeFile(manifest, JSON.stringify(metadata));
     const app = await buildApp({ cwd: tmp, env: { HOME: tmp }, provider: new ScriptedProvider([]) });
-    const builtins = ["/workspace", "/windows", "/history", "/tasks", "/continue", "/agents","/auth", "/login", "/logout", "/extensions", "/marketplace", "/archive", "/fork", "/model", "/models", "/providers", "/settings", "/reload", "/recover", "/rename", "/resume", "/sessions", "/unarchive", "/chat", "/setup"];
+    const builtins = ["/workspace", "/windows", "/history", "/tasks", "/continue", "/agents","/auth", "/login", "/logout", "/extensions", "/marketplace", "/archive", "/fork", "/model", "/models", "/providers", "/settings", "/reload", "/recover", "/rename", "/resume", "/sessions", "/unarchive", "/chat", "/setup", "/skill"];
+    builtins.push('/advisor');
     expect(app.commands().map(c => c.name)).toEqual([...builtins, "/custom"].sort());
     const core = app.createCore(async () => false);
     metadata.commands = [{ name: "/changed", description: "Changed action" }];
@@ -203,4 +379,76 @@ describe('interactive history CLI entry points',()=>{
   let text='';const stdout=new Writable({write(chunk,_encoding,callback){text+=chunk;callback();}}) as NodeJS.WriteStream;
   expect(await main({argv:[flag],stdout})).toBe(2);expect(text).toContain('Interactive history requires a terminal');
  });
+});
+
+describe("continue CLI", () => {
+  it.each(["--continue", "-c"])("reopens the latest ordinary session through %s", async (flag) => {
+    const cwd = path.join(tmp, "selected");
+    const env = { HOME: tmp };
+    const storage = new ProjectStorage(cwd, env);
+    let now = 0;
+    const store = new SessionStore({ sessionsRoot: storage.paths.sessions, now: () => ++now });
+    async function seed(id: string, text: string) {
+      await store.create(cwd, { id });
+      await store.append(id, [{ type: "prompt.submit", text }], cwd);
+    }
+    await fs.mkdir(cwd);
+    await storage.init();
+    await seed("older", "Older conversation");
+    await seed("latest", "This conversation should resume");
+    await seed("archived", "A recently archived conversation");
+    await store.archive("archived", cwd);
+    await seed("agent", "An independent agent's conversation");
+    await fs.writeFile(path.join(storage.paths.state, "agents.json"), JSON.stringify([{
+      id: "worker", name: "Worker", cwd, sessionId: "agent", maxSteps: 12, maxTokens: 50_000,
+    }]));
+    const other = path.join(tmp, "outside");
+    const otherStore = new SessionStore({
+      sessionsRoot: new ProjectStorage(other, env).paths.sessions,
+      now: () => ++now,
+    });
+    await otherStore.create(other, { id: "outside" });
+    await otherStore.append("outside", [{ type: "prompt.submit", text: "A more recent conversation elsewhere" }], other);
+
+    const provider = new ScriptedProvider([{ text: "Latest conversation continued" }]);
+    let output = "";
+    const stdout = new Writable({ write(chunk, _encoding, done) { output += chunk; done(); } });
+    const headless = flag === "--continue";
+    const args = headless ? ["-p", "Follow-up", "--output-format", "json"] : ["--plain"];
+    const stdin = Readable.from(headless ? [] : ["Follow-up\r"]);
+    expect(await main({
+      cwd: tmp, env, provider, argv: [flag, "--cwd", cwd, ...args],
+      stdin: stdin as NodeJS.ReadStream, stdout: stdout as NodeJS.WriteStream,
+    })).toBe(0);
+
+    const prompts = provider.requests[0].messages.filter(message => message.role === "user");
+    expect(prompts.map(message => message.content)).toEqual(["This conversation should resume", "Follow-up"]);
+    expect(output).toContain("Latest conversation continued");
+    if (headless) expect(JSON.parse(output)).toMatchObject({ sessionId: "latest" });
+    expect((await store.load("latest", cwd)).events.some(event => event.text === "Follow-up")).toBe(true);
+    expect((await store.list(cwd, { includeArchived: true })).map(meta => meta.id).sort())
+      .toEqual(["agent", "archived", "latest", "older"]);
+  });
+
+  it("reports an empty project without creating a session or reaching the provider", async () => {
+    const env = { HOME: tmp };
+    const provider = new ScriptedProvider([]);
+    await expect(main({ cwd: tmp, env, argv: ["--continue", "-p", "Follow-up"], provider }))
+      .rejects.toThrow("No conversation found to continue");
+    const store = new SessionStore({ sessionsRoot: new ProjectStorage(tmp, env).paths.sessions });
+    expect(await store.list(tmp)).toEqual([]);
+    expect(provider.requests).toHaveLength(0);
+  });
+
+  it.each([
+    ["-c", "--resume", "id"],
+    ["--resume", "id", "--continue"],
+    ["--continue", "--history"],
+    ["--resume", "-c"],
+  ].map(argv => ({ argv })))("rejects conflicting selectors before startup ($argv)", async ({ argv }) => {
+    let output = "";
+    const stdout = new Writable({ write(chunk, _encoding, done) { output += chunk; done(); } });
+    expect(await main({ cwd: tmp, env: { HOME: tmp }, argv, stdout: stdout as NodeJS.WriteStream })).toBe(2);
+    expect(output).toContain("--continue cannot be combined with --resume or --history");
+  });
 });

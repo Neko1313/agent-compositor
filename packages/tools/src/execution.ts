@@ -1,4 +1,7 @@
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcessByStdio } from 'node:child_process';
+import type { Readable } from 'node:stream';
+export type CommandProcess = ChildProcessByStdio<null, Readable, Readable>;
+export type CommandLauncher = (command: string, cwd: string, env?: Record<string, string>) => Promise<CommandProcess>;
 /** Explicit host process execution; this helper makes no sandbox claim. */
 export async function spawnCommand(command: string, cwd: string, env?: Record<string, string>) {
   return spawn('/bin/sh', ['-c', command], { cwd, env: { ...process.env, ...env }, stdio: ['ignore','pipe','pipe'], detached: true });

@@ -1,10 +1,11 @@
-import React, { useEffect, useReducer } from "react";
-import { Box, Text, useInput, usePaste, useStdin, useApp } from "ink";
+import React, { memo, useEffect, useReducer } from "react";
+import { Box, Text, useInput, usePaste, useStdin, useApp, useIsScreenReaderEnabled } from "ink";
+import chalk, { foregroundColorNames, type BackgroundColorName, type ForegroundColorName } from "chalk";
 import { literalCellText } from "@agent-compositor/protocol";
 import type { InputData } from "./keys.js";
 import { mapInputs } from "./keys.js";
 import type { RendererStore } from "./run.js";
-import type { Segment } from "./grid.js";
+import type { Segment, SurfaceGrid } from "./grid.js";
 import type { StyledCell } from "./cell.js";
 import type { SurfaceDecl } from "./state.js";
 
@@ -26,17 +27,71 @@ function styleProps(style: Omit<StyledCell, "ch">,lowColorLight:boolean) {
   };
 }
 
-function SegmentRow({ segments, height, width, lowColorLight }: { segments: Segment[]; height: number; width?:number;lowColorLight:boolean }) {
+const namedColors = new Set<string>(foregroundColorNames);
+
+function paintColor(text: string, color: string, background: boolean): string {
+  if (namedColors.has(color)) {
+    if (!background) return chalk[color as ForegroundColorName](text);
+    const key = `bg${color[0].toUpperCase()}${color.slice(1)}` as BackgroundColorName;
+    return chalk[key](text);
+  }
+  if (color.startsWith("#")) return (background ? chalk.bgHex(color) : chalk.hex(color))(text);
+  const rgb = /^rgb\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\)$/.exec(color);
+  if (rgb) {
+    const [red, green, blue] = [Number(rgb[1]), Number(rgb[2]), Number(rgb[3])];
+    return (background ? chalk.bgRgb(red, green, blue) : chalk.rgb(red, green, blue))(text);
+  }
+  const indexed = /^ansi256\(\s?(\d+)\s?\)$/.exec(color);
+  if (!indexed) return text;
+  const index = Number(indexed[1]);
+  return (background ? chalk.bgAnsi256(index) : chalk.ansi256(index))(text);
+}
+
+function paintSegment({text, style}: Segment, lowColorLight: boolean, screenReader: boolean): string {
+  let result = literalCellText(text);
+  if (screenReader || chalk.level === 0) return result;
+  const props = styleProps(style, lowColorLight);
+  if (props.dimColor) result = chalk.dim(result);
+  if (props.color) result = paintColor(result, props.color, false);
+  if (props.backgroundColor) result = paintColor(result, props.backgroundColor, true);
+  if (props.bold) result = chalk.bold(result);
+  if (props.italic) result = chalk.italic(result);
+  if (props.underline) result = chalk.underline(result);
+  if (props.inverse) result = chalk.inverse(result);
+  return result;
+}
+
+// The grid retains immutable segment arrays when rows move during scrolling.
+// Key on the content so a row can reuse ANSI text at any screen coordinate.
+const paintedRows = new WeakMap<readonly Segment[], { appearance: number; text: string }>();
+
+const SegmentRow = memo(function SegmentRow({ segments, width, lowColorLight }: {
+  segments: readonly Segment[]; width?: number; lowColorLight: boolean;
+}) {
+  const screenReader = useIsScreenReaderEnabled();
+  const appearance = screenReader ? 0 : chalk.level * 2 + Number(lowColorLight);
+  let row = paintedRows.get(segments);
+  if (row?.appearance !== appearance) {
+    row = { appearance, text: segments.map(segment => paintSegment(segment, lowColorLight, screenReader)).join("") };
+    paintedRows.set(segments, row);
+  }
   return (
-    <Box height={height} width={width}>
-      <Text wrap="truncate-end">
-        {segments.map((s, i) => (
-          <Text key={i} {...styleProps(s.style,lowColorLight)}>{literalCellText(s.text)}</Text>
-        ))}
-      </Text>
+    <Box height={1} width={width}>
+      <Text wrap="truncate-end">{row.text}</Text>
     </Box>
   );
-}
+});
+
+// The revision invalidates the body when protocol ops mutate the same grid instance.
+const SurfaceRows = memo(function SurfaceRows({ grid, width, visibleRows, padding, lowColorLight }: {
+  grid: SurfaceGrid; revision: number; width?: number; visibleRows: number; padding: number; lowColorLight: boolean;
+}) {
+  return <Box flexDirection="column" paddingX={padding}>
+    {Array.from({ length: visibleRows }, (_, row) => (
+      <SegmentRow key={row} segments={grid.renderSegments(row, grid.cursor)} width={width} lowColorLight={lowColorLight} />
+    ))}
+  </Box>;
+});
 
 function SurfaceView({
   decl,
@@ -53,30 +108,25 @@ function SurfaceView({
   const grid = store.state.grid(decl.id);
   if (!grid) return null;
   const isBar = decl.kind === "status-bar";
-  const lines = grid.height;
+  const showTitle = !isBar && Boolean(decl.title);
+  const padding = isBar || decl.id === 'plugin-placement' ? 0 : 1;
+  const rowWidth = width ? Math.max(1, width - (isBar ? 0 : 2 + padding * 2)) : undefined;
+  // Keep clipped rows in the grid so a larger frame can reveal them without another message.
+  const bodyHeight = height === undefined ? grid.height : Math.max(0, height - (isBar ? 0 : 2) - (showTitle ? 1 : 0));
+  const visibleRows = Math.min(grid.height, bodyHeight);
   return (
     <Box
       flexDirection="column" width={width} height={height} overflow="hidden"
       borderStyle={isBar ? undefined : chrome?.borderStyle ?? "single"}
       borderColor={drop ? chrome?.warning ?? "yellow" : focused || hovered ? chrome?.accent ?? "cyan" : chrome?.border ?? "gray"}
     >
-      {!isBar && decl.title ? <Box height={1} flexDirection="row">
+      {showTitle ? <Box height={1} flexDirection="row">
         <Box flexGrow={1} flexShrink={1} overflow="hidden"><Text {...styleProps({fg:focused || hovered ? chrome?.accent : chrome?.muted,bold:focused||hovered},store.lowColorLight)}
           backgroundColor={chrome?.titleBackground} wrap="truncate">{literalCellText(` ${drop ? `Drop ${drop === "center" ? "to swap" : drop} · ${decl.title}` : decl.title}`).padEnd(Math.max(0, (width ?? 0) - (controls ? 8 : 2)))}</Text></Box>
         {controls && (width ?? 0) >= 14 ? <Text color={focused ? chrome?.accent ?? "cyan" : chrome?.muted ?? "gray"}
           backgroundColor={chrome?.titleBackground}>{focused || hovered || chrome?.controls !== "focus" ? "[F][x]" : "      "}</Text> : null}
       </Box> : null}
-      <Box flexDirection="column" paddingX={isBar || decl.id === "plugin-placement" ? 0 : 1}>
-      {Array.from({ length: lines }, (_, row) => (
-        <SegmentRow
-          key={row}
-          segments={grid.segments(row, grid.cursor)}
-          height={1}
-          lowColorLight={store.lowColorLight}
-          width={width ? Math.max(1,width-(isBar?0:decl.id==="plugin-placement"?2:4)) : undefined}
-        />
-      ))}
-      </Box>
+      <SurfaceRows grid={grid} revision={grid.revision} width={rowWidth} visibleRows={visibleRows} padding={padding} lowColorLight={store.lowColorLight} />
     </Box>
   );
 }

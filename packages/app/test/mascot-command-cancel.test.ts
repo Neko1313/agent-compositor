@@ -5,8 +5,7 @@ import {tmpdir} from 'node:os';
 import {fileURLToPath} from 'node:url';
 import {ScriptedProvider} from '@agent-compositor/core';
 import {buildApp} from '../src/build.js';
-import {connectWindowLayout} from '../src/opentui-windows.js';
-import {createOpenTuiHost} from '../src/opentui-host.js';
+import {connectInkFixture} from './ink-fixture.js';
 
 const cleanup:(()=>unknown|Promise<unknown>)[]=[];
 afterEach(async()=>{
@@ -34,9 +33,7 @@ it('does not resume UI or an animation timer after a mascot command is cancelled
     // the cancelled dispatch. This does not replace its actual implementation.
     void completion.catch(()=>{});return completion;
   });
-  const layout=await connectWindowLayout(app,{panes:[{id:'session',label:'Main'}],initial:['session']});
-  layout.resize(100,36);cleanup.push(()=>layout.disconnect());
-  const host=createOpenTuiHost(app,layout);cleanup.push(()=>host.close());const core=host.core;
+  const fixture=connectInkFixture(app,100,36,true);cleanup.push(fixture.close);const core=fixture.ui.core;
   const ui:{event:string;id?:string;label?:string;message?:string}[]=[];
   const committed=gate(),release=gate();cleanup.push(()=>release.resolve());let holdWrite=false;
   core.host.registerPlugin({name:'mascot-cancel-observer',version:'1.0.0',trust:'trusted'},{
@@ -48,10 +45,10 @@ it('does not resume UI or an animation timer after a mascot command is cancelled
       const result=await $.next();committed.resolve();await release.promise;return result;
     },
   });
-  await host.start();expect(core.host.hasPlugin('mascot')).toBe(true);
-  const unsubscribe=host.composerMedia.subscribe(false,()=>{});cleanup.push(unsubscribe);
-  await expect.poll(()=>host.composerMedia.presentation?.()?.hasImage).toBe(true);
-  await core.invokeCommand('/mascot off');expect(host.composerMedia.presentation?.()?.hasImage).toBe(false);
+  await core.start();expect(core.host.hasPlugin('mascot')).toBe(true);
+  const hasImage=()=>fixture.frames.get('input')?.raster!==undefined;
+  await expect.poll(hasImage).toBe(true);
+  await core.invokeCommand('/mascot off');expect(hasImage()).toBe(false);
   const config=()=>readFile(join(app.storage.paths.state,'mascot.json'),'utf8').then(JSON.parse);
   expect(await config()).toMatchObject({enabled:false});
 
@@ -67,6 +64,6 @@ it('does not resume UI or an animation timer after a mascot command is cancelled
   await vi.advanceTimersByTimeAsync(1000);
   expect(await outcome).toMatchObject({error:expect.any(Error)});
   expect({laterUI:ui.slice(before),timers:vi.getTimerCount()}).toEqual({laterUI:[],timers:0});
-  expect(host.composerMedia.presentation?.()?.hasImage).toBe(false);
+  expect(hasImage()).toBe(false);
   expect(await config()).toMatchObject({enabled:true});expect(provider.requests).toEqual([]);
 });

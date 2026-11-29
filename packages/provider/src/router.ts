@@ -22,6 +22,8 @@ export class ProviderRouter implements ModelProvider {
   private selected!: ProviderProfile;
   active = "default";
   private profileName = "default";
+  private revision = 0;
+  get routeRevision(): number { return this.revision; }
   get credentialProfile(): string {
     return this.profileName;
   }
@@ -43,21 +45,36 @@ export class ProviderRouter implements ModelProvider {
     this.selected={...this.selected,reasoningEffort:value};
     this.provider=!this.selected.type||this.selected.type==='openai-compat'?new OpenAICompatProvider(this.selected):new NativeProvider({...this.selected,type:this.selected.type});
   }
-  select(name: string): void {
+  private resolveSelection(name: string, model?: string) {
     const known=Object.hasOwn(this.profiles,name);
-    if (known) this.profileName = name;
-    const profile = (known ? this.profiles[name] : undefined) ?? {
-      ...this.profiles[this.profileName],
-      model: name,
-    };
-    if (!profile || !profile.model)
-      throw new Error(`Unknown model profile: ${name}`);
-    this.active = name;
-    this.selected = profile;
-    this.provider =
+    if (model !== undefined && !known) throw new Error(`Unknown model profile: ${name}`);
+    const profileName = known ? name : this.profileName;
+    const base = this.profiles[profileName];
+    if (!base) throw new Error(`Unknown model profile: ${name}`);
+    const profile = model !== undefined || !known ? {...base, model:model ?? name} : base;
+    if (!profile.model) throw new Error(`Unknown model profile: ${name}`);
+    return {profileName, profile};
+  }
+  previewSelection(name: string, model?: string): {profile: string; model: string} {
+    const selection = this.resolveSelection(name, model);
+    return {profile:selection.profileName, model:selection.profile.model};
+  }
+  select(name: string, model?: string): void {
+    const {profileName, profile} = this.resolveSelection(name, model);
+    const provider =
       !profile.type || profile.type === "openai-compat"
         ? new OpenAICompatProvider(profile)
         : new NativeProvider({ ...profile, type: profile.type });
+    if (profileName !== this.profileName || profile.model !== this.selected?.model ||
+      profile.type !== this.selected?.type || profile.baseUrl !== this.selected?.baseUrl) this.revision++;
+    this.profileName = profileName;
+    this.active = model ?? name;
+    this.selected = profile;
+    this.provider = provider;
+  }
+  refreshSelection(): void {
+    const model = this.active === this.profileName && this.model === this.profiles[this.profileName]?.model ? undefined : this.model;
+    this.select(this.profileName,model);
   }
   private capabilityCache = new Map<string, {at:number; value:import("@agent-compositor/core").ModelCapabilities}>();
   private capabilityFetchIds = new WeakMap<typeof fetch,number>();

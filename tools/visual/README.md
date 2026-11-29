@@ -19,71 +19,123 @@ installation may require `npx playwright install --with-deps chromium` on
 minimal Linux hosts. An existing compatible Chromium can be selected with
 `PLAYWRIGHT_CHROMIUM_EXECUTABLE=/absolute/path/to/chrome`.
 
+`VISUAL_MCP_PROGRESS=1 npm run visual:check` runs the MCP scenario in the
+same bench with a local stdio server. It checks the running tool row at full
+and compact terminal widths and clears progress on completion and Ctrl+C.
+
+`node tools/visual/workflow-web-check.mjs` runs the real browser host in an
+isolated project. It verifies workflow launch, stage status and results, pause,
+resume, stop, retry and saved templates beside the chat approval and question
+flows. It also opens the same project journal in the normal Ink CLI and a
+restarted web host. A JavaScript workflow runs through AG-UI approval, receives
+validated JSON from two workers, and replays those results after restart.
+The browser also pauses a background JavaScript run while its second worker
+is active. Ink opens the paused run, the restarted web host resumes it under
+the same ID, and the browser and Ink display the final JSON. The named template
+scenario changes the file while AG-UI approval is pending and checks that the
+run uses the reviewed source. Ink independently approves a scoped template via
+`/workflows run-js`. The revision scenario denies and then approves a linked
+run in AG-UI, verifies two inherited worker results and one new worker, and
+opens the linked run in Ink. The worker input scenario answers a questionnaire
+and an approval from parallel background workers while another chat reply streams.
+It checks that switching runs preserves the selected answer, and that pausing,
+resuming, and stopping the same run invalidates stale requests. It also interrupts
+the AG-UI workflow stream and verifies that reconnecting preserves the draft.
+Chromium watches a real stream through its lease, renews it with a fresh run ID,
+and receives workflow state without REST polling. The compatibility check hides
+the `workflowState` capability and exercises the older read endpoints. The live
+progress scenario gates two workers and verifies the declared phase order, the
+empty phase, log updates, and worker drill-down both in AG-UI and in an owning
+Ink session. The worker options scenario compares each worker's displayed
+profile and reasoning effort with the settings and tools seen by its provider.
+It reopens both workers in Ink using the persisted journal. The worker telemetry
+scenario pauses at an approval and checks the live token count, call count, and
+current tool. It verifies that the completed run keeps the final counts and
+last tool result in both Web and Ink. The worker controls scenario confirms
+and cancels Retry in both clients, rejects an outdated attempt, checks that the
+browser receives a replacement questionnaire, and skips the other worker. The
+attempt history case checks that Web requests activity only when opened, keeps
+the first attempt selected while the replacement completes, and reopens both
+attempts from the same journal in restarted Web and Ink clients. The
+worktree scenario observes an isolated worker while approval is pending, checks
+that the clean checkout was removed and evidence stayed in the retained Git
+worktree, and reopens both outcomes in Ink. The worker types scenario checks the
+reader and writer in AG-UI, compares each with the role and tool list seen by
+the provider, and reopens both in Ink. The nested workflow scenario reviews
+both JavaScript sources, edits the child template during approval, verifies
+both pinned child calls, and opens their named phases in Ink. The Ink template
+form also launches a saved workflow with an approved child source. Ink saves
+the exact approved parent source from its run after the original file changes.
+Restarted Web opens the saved copy and runs it with explicitly selected
+arguments and dependencies. The long
+approval check verifies that a large Unicode workflow snapshot stays outside
+the AG-UI event stream, denial works during retrieval, a changed document is
+rejected, and the source and effective arguments remain readable on mobile and
+desktop. Approval runs the reviewed snapshot after the file changes. Desktop and
+mobile screenshots, Ink ANSI transcripts, and the report are saved to
+`dist/visual-workflow-web/` unless
+`VISUAL_OUTPUT` is set.
+
+`node tools/visual/configured-web-check.mjs` launches the actual
+`compositor --serve` mode with a temporary project and a configured loopback
+model. Chromium follows the printed connection URL, receives live chat output,
+starts a saved JavaScript workflow through an AG-UI user action, approves the
+parent and child sources, and opens its result. It edits the original file,
+saves the approved source from the completed run, and starts that copy after a
+restart with a fresh approval. A fresh tab needs the printed URL, reload
+keeps its own authorization, and a sibling loopback port receives no credential.
+CLI `--continue` restores chat history and workflow output. Reports are saved
+under `dist/visual-configured-web/` unless `VISUAL_OUTPUT` is set. Set
+`VISUAL_EXECUTABLE` to exercise an extracted native executable.
+
+`node tools/visual/plan-review-check.mjs` asks the owner to review a long plan in
+the configured browser and real Ink terminal using a local model fixture. Both
+clients deny the first proposal and approve a revision. The browser verifies the
+private document and makes both actions visible below the scrollable plan. The
+terminal scrolls through the complete text and checks the one-time controls.
+Reports and screenshots are saved under `dist/visual-plan-review/` unless
+`VISUAL_OUTPUT` is set. `VISUAL_EXECUTABLE` selects an extracted native executable.
+
+`node tools/visual/background-tasks-check.mjs` runs the configured browser and
+real Ink terminal with two gated subagents per session. It verifies that Main
+can answer a separate question, an owner can stop one task independently, and
+the other task completes. The browser checks desktop and narrow task lists and
+stops polling after the last task settles. Ink verifies `/tasks`, targeted stop,
+and an automatic completion turn. Reports and screenshots default to
+`dist/visual-background-tasks/`. Set `VISUAL_OUTPUT` for a separate run or
+`VISUAL_EXECUTABLE` for an extracted native executable.
+
 The emulator explicitly uses the stable Unicode 11 scalar-width provider before
 receiving PTY output. This matches the width-two emoji/CJK and combining-mark
-profile exercised by the native checks; xterm's default Unicode 6 profile treats
+profile exercised by the PTY checks; xterm's default Unicode 6 profile treats
 modern emoji as one cell and can leave stale glyphs after valid cursor updates.
 The raw-ANSI regression checks both profiles against the same writes. This does
 not establish support for every extended emoji or grapheme-cluster sequence.
 
-`node tools/visual/opentui-question-queue-check.mjs` checks the actual OpenTUI
-question flow with a loopback provider. It queues a follow-up while a selected
-answer is pending, verifies no model request is sent early, and checks the answer
-and subsequent queued turn. It does not exercise a paid model or native terminal.
-
-`node tools/visual/opentui-recovery-check.mjs` runs the actual OpenTUI CLI
-against an isolated loopback provider, verifies that unapplied steering survives
-restart and retries only after a user command. `VISUAL_EXECUTABLE` selects a
-relocated installed executable and the report records its SHA-256. The SIGKILL
-and interrupted-retry variants also run against each native release archive. Set `VISUAL_OPENTUI_QUEUE=1` to
-check the Enter-to-queue path instead.
-Set `VISUAL_OPENTUI_QUEUE=1` together with `VISUAL_OPENTUI_RECOVERY_CURRENT=1`
-to interrupt a queued message, review it without restarting, and verify that
-only an explicit retry invokes the model. This scenario also runs on each
-installed native release archive and in Node 26 CI.
-Set `VISUAL_OPENTUI_QUEUE=1` with `VISUAL_OPENTUI_RECOVERY_ORDER=1` to verify
-the displayed order of a steering message and a queued message before and after
-restart without issuing a second model request. This also runs in CI and on
-each native release archive.
-With that mixed-order scenario, set `VISUAL_EXECUTABLE` to an older native
-archive executable and `VISUAL_RESTART_EXECUTABLE` to the newer executable to
-exercise a legacy journal through an upgrade. The check requires old intents
-without ordering metadata, verifies the replacement executable, then checks old
-and new messages across a second restart. Both executables must be complete,
-relocated archives. The report records their hashes; it does not certify other
-versions or platforms.
-Set `VISUAL_OPENTUI_PROCESS_KILL=1`
-to kill the CLI with SIGKILL after its input is persisted and verify explicit
-recovery after a fresh start; the report retains the observed exit code. The
-mixed-order scenario can combine this option with `VISUAL_OPENTUI_QUEUE=1` and
-`VISUAL_OPENTUI_RECOVERY_ORDER=1` to kill the active process after both intents
-are journaled and verify their order without an implicit model request. The
-same check retries the first message explicitly and verifies that the other
-remains available. It runs in Node 26 CI and against each native release archive.
-The queued-input variant runs in Node 26 CI. Set
-`VISUAL_OPENTUI_RECOVERY_INTERRUPT=1`
-to hold the retry journal write and verify that Ctrl+C reports the unaccepted retry
-without sending a model request. This interrupted-retry variant also runs in
-Node 26 CI and retains its report and screenshots. The scenarios use a controlled
-provider and local test plugin, not a native terminal or paid model.
-
 `node tools/visual/queue-failure-check.mjs` runs the Ink app with an isolated
-journal denial. It verifies that an unaccepted queued message returns to the
-editor. Set `VISUAL_INPUT_WRITE_FAIL=1` to check the first user turn instead.
+journal denial. It verifies that an unaccepted queued message remains available
+for explicit review with Alt+D. Set `VISUAL_INPUT_WRITE_FAIL=1` to check the
+first user turn instead.
 This is a controlled storage failure, not a native crash test.
+
+`node tools/visual/main-draft-check.mjs` enters a message in a fresh built-in
+Ink composer, waits for the isolated draft file, and restarts the PTY. It checks
+that the first unsent message returns to the composer, waits for an explicit
+Enter to get one scripted reply, and verifies that a second restart leaves the
+composer empty. The report and screenshots are saved under
+`dist/visual-main-draft/` unless `VISUAL_OUTPUT` is set.
 
 `node tools/visual/recovery-check.mjs` runs the actual Ink application with an
 isolated scripted provider. It queues a user message during a held turn,
 restarts the PTY session, checks the recovery warning and list, and explicitly
 retries the message. Set `VISUAL_RECOVERY_CURRENT=1` to interrupt and review an
-accepted queued message without restarting; this variant runs in Node 26 CI.
+accepted queued message without restarting.
 Set `VISUAL_STEER_RECOVERY=1` to exercise unapplied steering. The report and screenshots do not prove process-kill or
 native-terminal behavior; older journal entries without IDs remain ambiguous.
 
 The standard `visual:check` smoke uses its source ScriptedProvider and rejects
 `VISUAL_EXECUTABLE`. For native Ink window verification use `visual:windows`,
-which configures its isolated loopback approval/question fixtures. Actual-app
-OpenTUI scenarios below also accept a complete relocated native archive.
+which configures its isolated loopback approval/question fixtures.
 
 `npm run visual:ink-background` runs the source Ink frontend in six isolated
 PTY sessions. It checks automatic light/dark terminal reports and verifies that
@@ -95,401 +147,6 @@ establish native support for OSC 11 in any particular terminal.
 The standard scenario also checks the semantic agent overview: expand by mouse
 and keyboard, click state tabs, switch with Left/Right, resize to stacked narrow fields and enter the
 selected agent's conversation. Screenshots include the expanded and narrow views.
-
-`npm run visual:opentui-main-draft` verifies a built-in Main draft across a real
-PTY restart with an isolated loopback provider, then checks that explicit Enter
-sends it once. Set `VISUAL_DRAFT_SCENARIO=review`, `review_mouse`, `conflict`, `conflict_many`, `conflict_mouse`,
-`rapid`, `quit`, or `kill` to exercise ambiguous input and conflict preview/selection. These
-checks do not establish power-loss durability or native terminal behavior.
-`VISUAL_EXECUTABLE` selects a relocated native archive executable; the report
-verifies and records its SHA-256.
-
-`npm run visual:opentui-app` runs the actual application entry point with
-`--renderer opentui`, isolated saved profiles and a bounded loopback HTTP model.
-It does not inject a `buildApp` provider. It verifies pending Main question/draft
-state while native provider/model/key/proxy forms complete, actual model and
-authorization selection on the next HTTP request, independent form lifetime
-during foreground interruption, and exact layout plus session restoration with
-`--resume`. Synthetic keys must be absent from terminal output, provider bodies,
-session journals and non-secret profile settings; diagnostic raw keyboard logs
-are deliberately excluded. No user profiles or credentials are read.
-With `VISUAL_APP_DELAY_ANSWER=1`, the loopback fixture streams the answer before
-delaying its finish; the scenario checks Main is running, then waits for ready
-before submitting the next task. This exercises the turn-settlement boundary.
-
-Set `VISUAL_EXECUTABLE=/absolute/path/to/extracted/compositor` for the same proof
-against a native archive. The report records the executable identity. The older
-`visual:opentui`, `visual:opentui-windows` and `visual:opentui-inputs` commands keep
-their isolated preview fixtures and test different integration boundaries.
-
-`npm run visual:opentui-managers` checks the actual OpenTUI application with an
-offline local catalog and the normal configured loopback provider. While Main
-waits for an answer, terminal actions browse the canonical manager panels,
-register the catalog, install a package inactive, explicitly enable it and queue
-reload. A controlled local catalog update is discovered and queued while Main
-is busy; installed bytes stay at the old version until the operation finishes,
-then the new version and enabled state survive restart. The plugin's own storage receipt and pane establish when it actually
-loads. The scenario also keeps a deliberately closed plugin window closed across
-reload, exercises private placement Apply/Save rule/Cancel and restores the saved
-rule after a real CLI restart. It checks that a failed deferred removal is reported
-without preventing valid changes. It also checks that Ctrl+C cancels a prompt waiting
-for plugin changes without closing the app or executing the prompt after reload.
-After plugin management, the scenario closes Main, reopens the same window with
-Finder, and checks that its saved draft and conversation survive a CLI restart
-without an implicit model request.
-`/windows` must remain private host navigation without a
-model request. No fixture permission rules or live model services are used.
-Artifacts default to `dist/visual-opentui-managers/`; inspect the PNGs and report.
-Set `VISUAL_EXECUTABLE` to an executable inside a complete extracted archive for
-the same native check. The bench preserves `CI` and records native executable
-and renderer hashes.
-Before reopening Main's pending answer after manager navigation, the check waits
-for its focused native footer, draft and Edit answer button inside the same pane.
-The footer paints after the focus-dependent dock moves, so an early title update
-cannot admit coordinates from the previous unfocused layout. Mouse targets also
-wait outside synchronized output and retain the same completed-write count and
-pane text across the coordinate stability check; the real click and saved-answer
-assertion remain unchanged.
-
-`npm run visual:opentui-navigation` checks the actual configured OpenTUI shell's
-stable Arrange mode, private native finder, protected Main questions/approvals,
-resident form/editor state and route lifetime. The scenario verifies current
-workspace window strips and cross-workspace restoration through F2, all nine
-workspace mouse targets at 38 columns, and exact saved split-tree/ratio restoration
-after restart. Arrange checks identify the actual nested keyboard split and its
-painted divider, distinguish saved proportions from cell allocation, exercise both
-focused-child resize directions, and explain hidden or absent targets. Pointer
-resizing still uses the real terminal path. An additional narrow-tiling flow uses
-ordinary settings and Unicode windows on a temporary workspace: two columns fit
-at 60×24, two rows fit at 38×24, and insufficient height at 38×16 projects only
-the focused window. It checks actual minimum 24×6 tile bounds, visible divider
-geometry, pointer and keyboard resize, cancellation, canonical tree preservation,
-and the still-pending Main question and private form. Widening and the final CLI
-restart retain the exact saved tree and fractions. A focus-publication flow uses
-abort-aware file gates to finish ordinary public SDK producers after the user
-selects Main, edits a private form, enters Arrange/Finder or changes workspace.
-Passive first views and late commands must preserve that intent and native cursor;
-explicit focus hints and configured rules keep their opt-in/opt-out behavior.
-The same controlled gate proves a still-selected retained Finder route can open,
-while an abandoned route cannot create a late window. Gate files control fixture
-completion only; all user interaction still crosses the actual terminal.
-The inventory-refresh fixture also waits at a gate until Finder has displayed the
-still-available pane; releasing it then verifies that the pane becomes unavailable.
-The ninth flow publishes three ordinary windows on workspace7 through the public
-plugin API. Shift+direction must retain center swapping; Ctrl+Arrow in Arrange
-must edge-drop the focused window, retain the unaffected outer ratio, resize only
-the new nearest split and do nothing when no directional neighbor exists. Main's
-pending Production answer, parked draft/cursor and independent form stay intact.
-The resulting keyboard-created topology is retained through the same reload and
-restart checks and inspected again from the actual restored window.
-The separate deterministic preview
-retains its development keymap.
-After the batched Finder paste is cancelled, the scenario waits for a fresh
-frame with Finder closed and Main focused before typing the next prompt. A
-placeholder visible behind Finder does not acknowledge focus.
-Artifacts default to `dist/visual-opentui-navigation/`; `VISUAL_EXECUTABLE` selects
-a complete extracted native candidate rather than a source override.
-
-`npm run visual:opentui-controllers` selects external approval, question and form
-controllers in the actual configured CLI; the editor, history and placement keep
-their host implementations. Its six flows exercise the existing F3/F4/F5 decision
-contracts, Main answer-versus-draft ownership, independent operation windows,
-retained local input state, terminal paste and local mouse coordinates, validated
-colored/bold/CJK cells, masked supplied defaults, asynchronous responses and
-cancel/unload fail-closed behavior. The requester and controller provider are
-separate test-only plugins. A retained ordinary startup form also exercises Main's
-FIFO while a real model turn completes, preserving the private form and native
-draft/cursor until explicit submission. A normal exact permission rule permits disabling only
-that provider through the public extension tool before real `/reload`; external
-gate files control fixture completion, never application state. Private form
-window selection waits for the exact Finder query, matching row count and native
-highlight. A late result can legitimately have no selection: the bench uses one
-ArrowDown only when needed, verifies the selected row and then sends Enter.
-It never relies on query text alone to establish a current opening target.
-Private form
-receipts retain hashes rather than tokens, and terminal/provider/journal scans
-exclude the diagnostic raw synthetic keystroke log. Artifacts default to
-`dist/visual-opentui-controllers/`; `VISUAL_EXECUTABLE` checks a complete extracted
-native archive. This scenario does not establish selected editor, placement or
-full render/wire parity. The older `visual:controllers` keeps its complete Ink
-composition and its documented custom-editor F2 key unchanged.
-
-`npm run visual:opentui-editor` checks a selected editor in two fresh actual-CLI
-compositions: native private requests, then selected private request controllers.
-Its concurrent JSONL observations parse only newline-terminated records; a
-partially written final record is observed on the next read. Malformed complete
-records still fail the scenario.
-Its six bounded flows retain the original F2-submit/Enter-newline contract and
-exercise UTF-16 cursor checkpoints, terminal paste, command/file capabilities,
-visible busy queue receipts, accepted hook/provider failures, native and selected
-private request ownership, and a real four-operation admission limit. A rejected
-fifth immediate command must restore the visible editor lease before applying
-following input. Canonical extension reload and chat-history resume carry the
-unsent checkpoint before destructive disposal; a gated old-generation handler
-must lose its capabilities and cannot submit afterward. Disabling the selected
-owner fails closed. This is in-process transfer, not a promise to persist unsent
-drafts across process restart. During a gated resumed-session startup, Main and
-its status bar must both show
-`Restoring`; a submit is rejected with its exact draft and cursor retained, and
-no new model request is sent. After startup, the same flow submits successfully.
-Finder opens through Alt+W then w while the custom Draft owns F2; known-label
-selection retains the shared exact query/count/native
-highlight acknowledgement. External gate files control fixture completion only.
-Private form receipts retain a token hash, and privacy scans exclude the raw
-synthetic keystroke log. Artifacts default to `dist/visual-opentui-editor/` with
-separate `native/` and `selected/` reports; `VISUAL_EXECUTABLE` runs the same checks
-against a complete relocated native archive.
-
-
-`npm run visual:opentui-workspace-controllers` selects history and placement in
-the actual configured CLI, leaving editor, question and private form controls at
-`@host`. Its eight bounded flows exercise private Unicode history search and
-cursor retention, native private forms, canonical list/rename/fork/archive and
-unarchive controls, explicit resume with model context, and real placement
-windows/anchors/Apply/Save across workspaces. Main's selected answer and message
-draft stay pending while read-only history and placement work continues. Invalid
-or removed targets fail; a gated earlier Apply cannot steal newer navigation.
-Hide preserves a lease, while focused Ctrl+C, Core replacement and provider
-unload revoke it. Restart restores committed context, rules and the complete
-saved window tree, including a deliberately closed pane. Unsent drafts are only
-checked across interactive resume, not process exit. The fixture records the
-actual selected history resume intent before the bench restarts with that ID.
-Dependent history mutations wait for the refreshed native selection/list, in
-addition to the service receipt. Inserting or removing a chat shifts the action
-rows; pointer targets must remain stable in a completed terminal frame.
-After transient placement, the next click also waits for the rendered Apply
-confirmation as well as the persisted layout, so it uses the updated geometry.
-
-The separate observer proves private frames, raw inputs and local form results do
-not use public `ui.render`, `ui.press` or `ui.change`. Deliberate `data.control`
-calls retain the canonical session service interception payload, including search
-and rename arguments; these expected service calls are not described as private
-broadcast omissions. Synthetic tokens stay out of all observer events, terminal
-output, HTTP requests and journals. External files gate producer completion only.
-Artifacts default to `dist/visual-opentui-workspace-controllers/`;
-`VISUAL_EXECUTABLE` runs the same checks against a complete relocated archive.
-The shared Finder helper may pair an explicit command query with its expected
-visible label: `/plugins` selects `Plugins` without also matching
-`Plugins · placement`. Exact query, result count and selected native cells remain
-required; existing callers keep their label-as-query default.
-When leaving an existing Finder, the helper observes a completed normal-mode
-frame before sending its single F2. This separates a standalone Escape from the
-following legacy function-key sequence even if the parser's timer is delayed;
-it does not resend the query or retry a failed selection. Navigation's fixture
-declares the same explicit lifecycle budget for startup and reload, and records
-each awaited startup publication and final ready write for failure diagnosis.
-After restart, the checker observes the exact completed startup phase as well
-as the ready file: file visibility can precede the awaited SDK call's return and
-its completion receipt. The same bounded wait applies; incomplete final JSONL
-records cannot acknowledge completion.
-Navigation body clicks also require the full normal two-row footer and the
-intended focused pane before measuring physical cells. A completed terminal
-write can precede final reopened-pane geometry. The helper resets its three
-observations when frame, ownership or geometry changes, then sends one click;
-it does not retry a missed action or relax the selected-answer assertion.
-Appearance's final exit check waits for the exact restored prompt's journal turn
-to complete and for the Ready footer before sending its single Ctrl+C. Streamed
-answer text alone can precede Core finalization; Ctrl+C during that interval
-correctly interrupts the active turn rather than exiting an idle application.
-
-`npm run visual:opentui-child` runs ten actual configured-CLI checks in isolated
-native and selected-controller compositions (six plus four). Ordinary model
-`task` calls and canonical `service.agent.spawn` create real delegated Cores;
-managed create/send/archive uses public agent services with worktrees disabled.
-The normal saved loopback provider routes bounded requests. No private Core,
-manager or window methods simulate terminal interaction.
-Concurrent JSONL reads parse only newline-terminated records; an incomplete
-tail waits for the writer, while malformed completed records still fail.
-
-The scenario checks exact allow/deny effects, independent questions and
-questionnaires, private masked forms, nested parent titles, five same-name
-siblings while Main waits, settings capacity and unchanged Main Unicode input.
-Hidden or foreign input cannot answer another request. Native and selected
-windows hide/reopen with the same pending state; selected factories and leases
-belong to the actual producer. Main-only provider disable/reload preserves an
-already-running child's original selected lease. Actual source unregister is
-covered separately by real Core/host tests; the CLI uses actual source Core
-replacement or managed archive to verify revocation. Main resume revokes Main descendants, while an
-independent managed request survives and later managed input uses the newly
-committed host channel. Archive/application close cancels retained input. The
-shutdown case waits for a detached child to reach the provider and show its
-question before closing the application.
-
-The reports retain private synthetic factory/answer receipts, public-hook and
-model/journal privacy checks, terminal input/output, current screenshots and
-process exits. Raw input necessarily contains synthetic typed values and is
-excluded from output privacy claims. Artifacts default to
-`dist/visual-opentui-child/`; `VISUAL_EXECUTABLE` selects a complete relocated
-archive and records its executable/renderer identity. Source success does not
-substitute for archive or remote-platform verification.
-
-
-`npm run visual:opentui-conversation-copies` runs eight checks in two isolated
-compositions through the actual CLI: Ink creates the saved `window-N` views,
-then the same project/profile/journal restarts in configured OpenTUI. Real Ink
-keys create session, Tools and Help copies, move them across workspaces, resize
-and close a copy. No layout or journal metadata is manufactured by the fixture.
-The check compares exact migrated IDs, kinds, topology and ratios, reopens closed
-views in Finder, exercises Arrange `n` and the New Tools/Help actions, and checks
-that `/chat` remains idempotent. Copies share one Main draft/cursor and one model
-input destination while retaining independent transcript scroll positions.
-
-The second composition selects the documented F2/Enter editor and selected
-question, approval and private form controllers. Factory/input receipts prove
-that copies do not create duplicate leases, submit twice, or answer a different
-request. Private form fields survive hiding/reopening, and synthetic tokens stay
-out of terminal output, provider bodies, journals and public UI hooks. Canonical
-reload snapshots before destructive dispose; actual fork/resume revokes a gated
-old-generation submit. A final restart checks committed context and exact saved
-window state. Unsent draft recovery across process restart is not promised.
-Artifacts default to `dist/visual-opentui-conversation-copies/`; each composition
-records the `ink` → `opentui` → `opentui` launch sequence and native executable/
-renderer hashes when `VISUAL_EXECUTABLE` selects a complete relocated archive.
-Raw `input.jsonl` necessarily contains the synthetic typed values and is excluded
-from output privacy claims.
-
-`npm run visual:opentui-appearance` runs eight configured-CLI checks in isolated
-native-control and selected-control compositions (five plus three). It executes
-the bundled `/theme amber|mono|slate` commands and inspects actual xterm RGB cells,
-selection contrast and single/round/double borders. Two ordinary fixture plugins
-publish every portable color, chrome and presentation field through
-`$.ui.configure`. The check verifies contribution replacement/order/null removal,
-invalid-call isolation and unchanged user window geometry. Native title controls
-use their actual focus/hover/always policy and mouse zoom/close hit targets.
-
-The scenario checks welcome/role labels, default hints, compact versus opt-in
-ordinary tool arguments and canonical Tools publication intent after a user move.
-An unrelated Tools copy survives that intent. A pending Main question, shared
-Unicode draft/cursor/undo, narrow zoom and hidden private password form remain
-owned across theme changes. Selected controller/editor leases stay singular;
-explicit rich-cell colors remain literal. Real extension disable/re-enable and
-the manager's Apply action exercise unload/reload, a gated expired appearance
-API and the persisted theme. Process restart compares exact window/view metadata
-and committed model context; it does not promise an unsent draft across exit.
-
-Artifacts default to `dist/visual-opentui-appearance/`, with separate composition
-reports, native executable/renderer hashes, same-buffer captures and privacy
-receipts. The fixture validates manifests, catalog hook names and appearance
-schemas before launch. Its Finder oracle checks the current selection colors
-and each supported border style. Models use only the normal saved loopback
-profile; these checks do not establish live-model or physical-terminal quality.
-The complete wire protocol remains a separate gate.
-
-`npm run visual:opentui-render` exercises the configured CLI's public
-`ui.render`/`ui.invalidate` contract in five native-control and three
-selected-control checks. The actual bundled `/theme amber|mono|slate` hook must
-replace the second status row; saving a theme or changing colors alone does not
-pass. Configured normal mode reserves exactly two status rows; Arrange/Finder
-retain their private footer. The fixture covers `conversation`, `tools`, `help`,
-`status` and `plugin:<owner>/<surface>`, including independently measured Main
-copies, original producer data and producer-owned native input.
-
-Trusted fixture hooks exercise default-first rendering behind an external gate,
-the real tier/continuation chain, invalid opaque final trees, throw/timeout
-fallback, asynchronous read-only effect guards and invalidation. Actual resize
-input must leave exactly two unresolved actual painter calls while
-their fixture gates remain closed; aborted consumer promises do not establish
-that limit. Releasing one gate admits only the latest queued public input.
-Concurrent JSONL observation waits for complete newline-terminated records;
-malformed complete records still fail the scenario.
-Actual mouse and keyboard input activates render-added rows/tabs/expanded table details;
-graphics-disabled output must retain the raster's supplied alt text. This
-proves the portable fallback, not physical terminal media support. The tmux
-composer component tests additionally exercise plugin-raster negotiation,
-updates and cleanup; physical Kitty/tmux observations and their limits are
-recorded in [readiness](../../docs/readiness.md#current-development-checkpoint--2026-11-15).
-The raster component tests also exercise SIXEL selection and geometry loss in
-the SDK test renderer; they do not establish physical SIXEL terminal behavior.
-The surface-raster scroll test exercises action-triggered reveal and preservation
-of manual scrolling while a later image is pending. Main public
-actions preserve its native or selected editor's Unicode draft/cursor/undo.
-When the original selected editor truncates its single text row in a narrow
-copy, the check retains that exact view and width: it verifies the visible
-edit/caret and Unicode suffix, plus a private SHA256/UTF16/cursor receipt from
-the original controller snapshot after its real input handler. Raw drafts are
-never added to that receipt or to public render props.
-Private request/form/controller values and UI-tool arguments/results must not
-enter public hook props or model traffic. An ordinary UI-tool operation's
-documented journal audit is not reclassified as a privacy failure.
-
-Real extension disable/re-enable, manager Apply, fork/resume and process restart
-exercise stale hook results, checkpoint ownership, saved theme/context and exact
-window/view metadata. Unsent drafts are retained in-process; restart does not
-promise unsaved input. Manifests, generated module imports, catalog hook names
-and valid override trees are preflighted before a PTY run. Artifacts default to
-`dist/visual-opentui-render/` with per-composition reports, immutable runtime
-hashes, same-buffer captures, public render receipts, original input/ANSI and
-private-value scan results. The input log intentionally contains synthetic typed
-values and is excluded from privacy claims. CI runs the source scenario; every
-native release target runs the same scenario from a fresh relocated archive.
-
-`npm run visual:opentui-wire` checks the public grid `source`/`send` API in
-three real Bun PTY processes, without constructing an AppUI or injecting Core
-state. The normal process paints a schema-validated JSONL log, exercises
-full/diff/flush, styled cells and window chrome, and routes native keyboard,
-Unicode paste and global mouse input to the current wire focus. Pointer changes
-must appear in actual ANSI output even when no text frame changes. The other
-processes verify rejection cleanup and explicit stop with a blocked source.
-Five checks retain their PNGs, original ANSI/input, codec log, exact identities
-and final process exits under `dist/visual-opentui-wire/`.
-The underlying fixture accepts `VISUAL_WIRE_GRAPHICS=kitty|sixel|auto|off` for
-targeted terminal experiments; the standard scenario defaults to `off` and
-its text-fallback assertions are not a graphics-passthrough qualification.
-
-Set `VISUAL_RENDERER_MODULE` to an absolute relocated
-`compositor/node_modules/@agent-compositor/renderer-opentui/index.js` to exercise
-the exact archived API module; the report records its SHA256. Without this
-override the fixture imports the source renderer. The package-client gate is
-separate from the configured CLI checks above, which now use protocol 0.7's
-native presentation/input profile through the production asynchronous stream.
-Pure grid/state and actual SDK tests compare the Ink/OpenTUI painted checkpoints
-from the same encoded log, including unflushed diffs and literal control text.
-Native draft/undo replay also requires the real input stream; host snapshots
-alone intentionally omit the built-in textarea's local state.
-
-The appearance scenario waits for the exact persisted Tools show/hide result,
-including focus and retained copies. An awaited plugin publication is not an
-acknowledgment that the asynchronous layout file has finished saving.
-
-
-Known-label Finder opens in the controller, request-window, manager and
-cancellation checks share [opentui-finder.mjs](opentui-finder.mjs). The helper
-waits for one native panel's exact query, expected rows and highlighted choice;
-it selects a late unselected result before one Enter. Query-only observations
-do not select or open anything, preserving negative and Closed-row mouse checks.
-The advanced navigation scenario keeps its deliberate partial-query, stale-route
-and cancellation interactions separate.
-
-`npm run visual:opentui-cancellation` checks immediate commands through the actual
-configured OpenTUI CLI. Two commands from one plugin start real `/bin/sh` workers
-under exact normal permission rules. Ctrl+C in one window must settle its
-operation and kill its PID while the neighboring worker, Main's pending question,
-selected answer and draft remain intact. Main interruption must preserve the
-other command; its own Ctrl+C must then stop it. A denied third invocation must
-create no process. Plugin storage receipts, distinct journal operation IDs and a
-completed `/reload` establish settlement without injecting app or window state.
-The provider is bounded loopback HTTP; no paid model or user credentials are used.
-Artifacts default to `dist/visual-opentui-cancellation/`. Set `VISUAL_EXECUTABLE`
-to the executable inside a complete extracted archive for the same native check.
-`pointer.jsonl` records the terminal frame and cell used for each single click;
-the scenario waits for a quiet, stable frame before choosing that cell.
-
-`npm run visual:opentui-requests` checks the configured CLI's independent manual
-input windows with a bounded loopback model. Main retains its pending selected
-answer and draft while real builtin exec receives exact normal Allow once/Deny
-decisions, same-owner direct/builtin questions coexist, a questionnaire returns
-its structured answers, and a private form preserves its native cursor and
-masked token through validation and hide/reopen. Public commands/actions gate
-retained requests before and after actual launcher settlement; Main interruption
-and cancellation of one request preserve the others. SDK receipts, exact tool
-IDs, file effects and a real reload establish settlement. The private token must
-remain absent from terminal output, HTTP bodies and saved journals; raw test
-keyboard logs are deliberately excluded. No user credentials or paid provider
-are used. Artifacts default to `dist/visual-opentui-requests/`; `VISUAL_EXECUTABLE`
-selects the executable inside a complete extracted archive for the same proof.
-Initial resize waits for the app's complete native pane geometry before starting
-the question. Pointer targets exclude synchronized partial output and must keep
-their coordinates and painted row stable across three browser animation frames.
 
 `npm run visual:windows` checks the shipping Ink window controls through the
 actual PTY: finder search and cancellation, draft/cursor retention, nearest-split
@@ -577,8 +234,6 @@ Set `VISUAL_EXECUTABLE` to the executable from an extracted release archive to
 run the same flow against a compiled app. The bench records actual storage paths
 for both modes; the report identifies source/binary mode and hashes the selected
 binary. Keep the complete archive contents beside that executable.
-Set `VISUAL_ONBOARDING_OPENTUI=1` to run the same flow with OpenTUI; without it
-the scenario uses Ink. Both source and extracted-binary modes support the flag.
 Set `VISUAL_ONBOARDING_INVALID_MODEL=1` to start with an empty saved model
 selection and check that setup opens without overwriting it.
 The recommendations step selects the resource monitor, side conversation and
@@ -589,21 +244,15 @@ Set `VISUAL_ONBOARDING_NO_HUB=1` to start the isolated project with agent-hub
 disabled and verify that the recommendation exposes the unavailable capability.
 `VISUAL_OUTPUT=dist/setup-restrictions node tools/visual/setup-restrictions-check.mjs`
 uses an explicitly blocked project-checks plugin. It checks the visible unchecked
-recommendation, selecting it, and the absence of installation or activation;
-set `VISUAL_ONBOARDING_OPENTUI=1` for OpenTUI.
+recommendation, selecting it, and the absence of installation or activation.
 `VISUAL_OUTPUT=dist/setup-cancellation node tools/visual/setup-cancellation-check.mjs`
 uses a held local archive response and selects two plugins through the real setup
-window. Ink closes the panel; OpenTUI uses Ctrl+C, then closes the panel. The
-scenario verifies cancellation reaches the request, the second plugin is not
-installed, and setup can reopen. Set `VISUAL_ONBOARDING_OPENTUI=1` for OpenTUI.
-Set `VISUAL_SETUP_CANCEL_KEY=1` to exercise Ctrl+C in Ink instead of closing it.
-On OpenTUI the next action waits until the profile form has closed and the guide
-has regained focus, because a visible status behind the form is not sufficient.
+window. Closing the panel cancels the request and setup can reopen without
+installing the second plugin. Set `VISUAL_SETUP_CANCEL_KEY=1` to exercise Ctrl+C.
 `VISUAL_OUTPUT=dist/setup-load-failure node tools/visual/setup-load-failure-check.mjs`
 corrupts a selected plugin manifest in the isolated fixture, checks that the
 guide reports the unresolved selection after reload, then restores the file and
-checks recovery without model requests. Set `VISUAL_ONBOARDING_OPENTUI=1` for
-OpenTUI. This is a controlled loader failure, not a marketplace availability test.
+checks recovery without model requests by inducing a controlled loader failure.
 `VISUAL_OUTPUT=dist/workflow-recovery node tools/visual/workflow-recovery-check.mjs`
 uses a scripted provider to fail a workflow stage, verifies the recovery guidance
 and executes the selected-stage retry through the real Ink view. The retry fails
@@ -624,16 +273,6 @@ agent running, releases the response, waits for it to become idle, then scrolls
 to the new reply. The gate controls only the fixture provider and is reset for
 each run.
 
-`VISUAL_OUTPUT=dist/opentui-btw npm run visual:opentui-btw` uses
-the actual OpenTUI CLI and a loopback provider to hold Main while `/btw` opens,
-replies and retains an independent draft. A gated side response lets the test
-type during finalization and verify the complete submitted follow-up. It also interrupts a running side
-agent with Ctrl+C while verifying that Main keeps running. It closes and reopens the side window,
-then restarts the CLI and checks the same history and draft. Set
-`VISUAL_EXECUTABLE` to an executable inside an extracted release archive to
-exercise the packaged app; the report records SHA-256 hashes for the executable
-and its separately bundled OpenTUI renderer.
-
 ```sh
 npm run visual:serve
 ```
@@ -643,78 +282,6 @@ is active at a time. The app runs in a temporary project with Todos and slash
 commands; restarting preserves that project's task data and placement rules.
 Ctrl+C stops the server and removes the temporary project. The app's own
 Ctrl+C closes only the PTY session; use Restart session to reopen it.
-
-## OpenTUI prototype
-
-`npm run visual:opentui` launches the OpenTUI preview in the same POSIX PTY
-and xterm.js browser used by the Ink checks. It uses Bun and the Playwright
-Chromium installation or `PLAYWRIGHT_CHROMIUM_EXECUTABLE` override described
-above. The fixture holds one agent in a turn while a second agent receives
-input. The scenario exercises native text editing, keyboard and mouse pane
-focus, split orientation, swapping, resizing, zoom, independent drafts,
-workflow row expansion, terminal resizing and
-Ctrl+C cleanup. Set `VISUAL_OUTPUT` to choose a capture directory.
-
-`npm run visual:opentui-windows` exercises the host-owned window manager through
-the same actual PTY. It checks nested panes, directional focus, title drag/drop,
-separator resize and cancellation, workspace moves, and closing/reopening a
-running conversation without losing its in-process draft. Actual PTY restarts
-verify saved tree geometry, focus, workspace and intentional pane closure, plus
-restoration of an empty workspace. The scenario independently reads the app's
-layout file named in `opentui-fixture.json`. It verifies layout persistence;
-preview conversation history and unsent drafts do not survive process restart.
-
-The visual server owns the temporary project. For OpenTUI its private
-`.opentui-home` remains there across PTY restarts and is removed with the project
-when the server stops. No real home or model credentials are used. Native panes
-stay mounted with stable semantic IDs while the compositor changes their frames.
-
-`npm run visual:opentui-inputs` exercises native questions, questionnaires and
-private plugin forms through the actual core callbacks. It checks per-chat
-ownership, explicit submission, choices/custom answers, independent message
-drafts, focus switching, cancellation and form lifetime across foreground
-interruption. Model-received answer receipts and the plugin's own form receipt
-are inspected independently of UI labels. The synthetic password must stay out
-of terminal output, provider requests and session journals. The bench necessarily
-records typed bytes in `input.jsonl`, so use synthetic test values only. Private
-form receipts store a password length/hash, never its submitted text.
-
-The same browser scenario issues real `write` tool calls from both agents.
-It checks the workspace on disk before and after answering, scrolls through the
-arguments in a 48×18 terminal, visits Workflows with both requests pending and
-exits while a later request is unanswered. The report and screenshots include
-the state of each conversation, the observed file contents and PTY exit code.
-
-The plugin scenario searches the real isolated local catalog, installs a project
-package inactive, enables it while Main waits for approval, and checks its loaded
-version once Main is idle. A controlled local upstream version change exercises
-deferred update. Installed files, lock state and the plugin's own command receipt
-are checked independently of rendered labels. Disable, cancelled removal and
-confirmed removal use the actual management services. No remote catalog or model
-endpoint is needed. `opentui-fixture.json` inside the temporary workspace supplies
-the isolated catalog, package and storage paths for those independent checks.
-
-`npm run visual:opentui-ghost` checks transfers on a PTY that
-answers the Kitty capability probe. It compares decoded RGBA frame bytes and
-ordering with the bundled idle and thinking animations. This verifies the
-emitted image protocol. Physical terminals and multiplexer passthrough need
-separate checks.
-
-That two-state command uses the standalone preview, not the configured
-application's plugin activity mapping. Configured media additionally carries
-the selected producer's compact presentation and explicit expanded/compact
-visibility over a negotiated optional native capability. Renderer tests exercise
-the actual SDK and delayed native-media delivery, including legacy peers and
-pixel disposal when a composer hides. These tests do not establish GPU display,
-all activity states or physical SIXEL support. Native acceptance must use a
-pinned complete archive, original source-frame hashes and actual terminal
-captures, input and resize receipts. Companion commands can run immediately
-during held Main work, so native pause/resume checks need no model request.
-Keep binary frame data behind opaque accessors at React component boundaries:
-development tracing can recursively expand typed-array props and dominate
-animation time. Preserve development mode and the original-frame timing oracle
-when diagnosing this cost; disabling tracing or retiming the assets does not
-verify the normal renderer.
 
 ## Render performance
 
@@ -757,7 +324,8 @@ These timings include the browser,
 WebSocket and PTY path; they do not measure physical monitor presentation.
 
 `app-performance.json` records the fixture process's CPU time, memory and event
-loop delay. It is diagnostic fixture instrumentation, not production telemetry.
+loop delay. After the timed phases the source bench closes the app through the
+PTY and includes the profile in `report.json`. It is fixture instrumentation.
 Reports and PNGs remain under the selected ignored output directory.
 The resize comparison checks terminal cell content, width, colors and attributes
 after the complete frame is visible and stable across three animation frames.
@@ -789,6 +357,36 @@ the browser check with native VTE parsing/rendering; it does not measure live
 GNOME input latency, GPU presentation or SIXEL when the local build lacks it.
 The replay is deliberately optional and fails clearly when prerequisites are
 missing. No application state or simulated UI methods are used as evidence.
+
+### Compare frame generation
+
+Run the deterministic frame benchmark with development React:
+
+```sh
+NODE_ENV=development node --import tsx tools/evals/ink-frame-bench.ts
+```
+
+The benchmark feeds the real Ink app and an experimental cell-range writer the
+same full protocol frames. It tests a streaming line, a scrolling list, a
+scrolling surface beside a stationary surface, and repeated resizes between
+120×36 and 48×18. The split scenario reuses immutable cell rows as they move,
+as the app's viewport does. xterm checks the text, bold and
+foreground on every frame. The JSON reports ANSI bytes and median and p95
+update times, excluding the first frame, the frame-rate cap, emulation and
+actual PTY I/O. The fixture covers single-width ASCII and two text styles.
+The experimental writer runs only in this benchmark.
+
+The Ink measurements include the workspace patch that retains parsed ANSI text
+and composed rows across frames, skips unchanged rows in groups, and writes
+short changed spans within equal-width ASCII rows. A composed row can be reused
+after scrolling when its writes still match at the new position. Ink retains
+the most recent horizontal slice of cached text and composes disjoint writes
+from styled spans, with cell composition for overlapping or out-of-bounds
+writes. Both paths emit style changes at run boundaries.
+The application reuses styled text when an immutable row moves.
+Compare runs with the same Node version and fixture, executed sequentially. The
+benchmark verifies terminal contents and reports ANSI byte counts separately for
+each writer.
 
 ## Evidence
 
@@ -862,7 +460,7 @@ project settings. The compiled executable uses its configured provider rather
 than the fixture's scripted provider; startup, mouse placement, pause and
 workspace checks need no model requests. The full scripted scenario still uses
 the source fixture. `VISUAL_EXECUTABLE` must point to the executable inside its
-complete extracted distribution, beside `plugins/` and `node_modules/`.
+complete extracted distribution, beside its bundled `plugins/` directory.
 
 `npm run visual:mascot` checks the Ghost image attachment through the real
 PTY and the diagnostic Kitty emulator: source pixels, frame changes, pause,
@@ -998,13 +596,21 @@ plugin-author skill/resources. `VISUAL_OUTPUT` selects a fresh capture directory
 credentials. Inspect `report.json` and the PNGs; scripted success checks the
 integration path, not arbitrary model-generated plugin quality.
 
+### Advisor
+
+Run `VISUAL_ADVISOR=1 npm run visual:check` to exercise the terminal command,
+live consultation progress, the returned guidance and disabling the feature.
+The provider is scripted and the project state is isolated.
+
 ## Default marketplace and scoped activation
 
 `npm run visual:marketplace` starts the actual TUI with no active filesystem
 plugins. It browses the offline default catalog, installs packages inactive,
-explicitly enables Todos in project scope, verifies restart persistence and
-disables it. Real terminal mouse/keyboard actions then install and enable a
-package through forms selecting user scope. `VISUAL_EXECUTABLE` selects an
+enables Todos from its installation receipt, verifies restart persistence and
+disables it. Real terminal input checks deferred plugin changes during a model
+turn and verifies that the chat accepts another task after automatic application.
+The scenario also installs and enables a package in user scope.
+`VISUAL_EXECUTABLE` selects an
 extracted compiled distribution. Its held model, question and continuation use
 an abort-aware token-scoped loopback SSE endpoint, so compiled runs do not select
 an external model. All projects/homes are isolated. Existing
@@ -1139,12 +745,6 @@ on Linux, the current child CPU interval. Neither old interval can be shared;
 chart history is preserved.
 The fixture uses actual process counters, not seeded graph values.
 
-`VISUAL_OUTPUT=dist/opentui-resources npm run visual:opentui-resources` exercises
-the same system charts in the actual OpenTUI app while Main is held by a loopback
-provider. It verifies explicit sharing without a second provider request and
-captures both graphs. `VISUAL_EXECUTABLE` selects a relocated release binary;
-the report records hashes of the executable, renderer and bundled plugin.
-
 For a complete extracted native host, use
 `VISUAL_RESOURCES=1 VISUAL_EXECUTABLE=/path/to/extracted/compositor VISUAL_OUTPUT=dist/native-resources node tools/visual/agent-table-check.mjs`.
 This uses the bundled plugin and one held-main loopback request; resource controls
@@ -1154,21 +754,6 @@ Both paths record fifteen checks,
 including the visual certification requirements, and capture wide/narrow/restart
 screenshots. Source-host artifact certification can select an exact installed
 plugin with `VISUAL_PLUGIN_DIR`; native proof uses bundled code only.
-
-## OpenTUI agent reply recovery
-
-`VISUAL_OUTPUT=dist/visual-opentui-agent-drafts npm run visual:opentui-agent-drafts`
-uses the actual CLI in an isolated PTY with two managed agents and one
-synthetic loopback provider request; no paid model is called. It types independent Reply drafts, switches windows immediately,
-waits for the private state files, restarts and verifies both values. It also
-types rapidly into a delayed plugin field that republishes each edit, switches
-windows immediately and verifies the exact value received by the producer. It
-also submits a Reply with Enter and checks the exact request and response. A
-delayed submit verifies that later typing is delivered separately, including a
-nonempty replacement and a temporarily absent field that require explicit input recovery. The
-scenario exercises native surface input admission and restart, not external
-terminal compatibility. Set `VISUAL_EXECUTABLE` to an executable inside an
-extracted archive to exercise the packaged CLI; the report records its SHA-256.
 
 ## Ink conflicting input recovery
 

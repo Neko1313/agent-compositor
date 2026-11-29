@@ -15,18 +15,28 @@ describe('release CLI metadata', () => {
 });
 
 describe('explicit terminal renderer selection',()=>{
-  it.each([['--renderer'],['--renderer','unknown'],['--renderer','opentui','--plain'],
-    ['--renderer','opentui','-p','hello'],['--renderer','ink']].map(argv=>({argv})))('rejects invalid/noninteractive selection before loading project state ($argv)',async({argv})=>{
+  it.each([['--renderer'],['--renderer','unknown'],['--renderer','ink','--plain'],
+    ['--renderer','ink','-p','hello'],['--renderer','ink']].map(argv=>({argv})))('rejects invalid/noninteractive selection before loading project state ($argv)',async({argv})=>{
     let output='';
     const stdout=new Writable({write(chunk,_encoding,done){output+=chunk;done();}});
     const stdin=Readable.from([]);
     expect(await main({argv,cwd:'/nonexistent-renderer-validation',env:{},stdin:stdin as NodeJS.ReadStream,stdout:stdout as NodeJS.WriteStream})).toBe(2);
     expect(output).toContain('--renderer');
   });
-  it('documents the opt-in renderer without initializing native code',async()=>{
+  it('rejects the removed renderer before starting an interactive session', async () => {
+    let output = '';
+    const stdin = Object.assign(Readable.from([]), { isTTY: true });
+    const stdout = Object.assign(new Writable({ write(chunk, _encoding, done) { output += chunk; done(); } }), { isTTY: true });
+    const result = await main({ argv: ['--renderer', 'opentui'], cwd: '/nonexistent-renderer-validation', env: {},
+      stdin: stdin as NodeJS.ReadStream, stdout: stdout as NodeJS.WriteStream });
+    expect(result).toBe(2);
+    expect(output).toContain('--renderer accepts ink');
+  });
+  it('documents the compatibility alias',async()=>{
     let output='';
     const stdout=new Writable({write(chunk,_encoding,done){output+=chunk;done();}});
     expect(await main({argv:['--help'],cwd:'/nonexistent-renderer-help',env:{},stdout:stdout as NodeJS.WriteStream})).toBe(0);
-    expect(output).toContain('ink (default) or opentui (experimental)');
+    expect(output).toContain('--renderer ink');
+    expect(output).not.toContain('opentui');
   });
 });

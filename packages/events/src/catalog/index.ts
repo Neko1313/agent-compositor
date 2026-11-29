@@ -10,14 +10,18 @@ import * as coreServices from "./core-services.js";
 import * as coreTurns from "./core-turns.js";
 import * as coreContext from "./core-context.js";
 import * as customization from "./customization.js";
-import * as background from './background.js';
+import { agentEnqueue, backgroundJobs, monitorControl, scheduledPrompt, scheduledTasks, shellCompleted, shellJobs } from './background.js';
+import { serviceAgentTaskContinue, serviceAgentTaskControl, serviceAgentTaskStart, taskUpdated } from './background-tasks.js';
+import { planTaskCreatePrepare, planTaskCompletePrepare, planTasksUpdated, servicePlanTask } from './plan-tasks.js';
 
 /** The catalog: ordered, versioned, frozen. The single source of truth. */
 export const catalog: readonly EventDef[] = [
   ...Object.values(customization),
-  ...Object.values(background),
+  shellJobs, shellCompleted, agentEnqueue, backgroundJobs, scheduledPrompt, scheduledTasks, monitorControl,
   // session lifecycle first: composition is known before anything fires
   session.sessionStart,
+  session.sessionNotification,
+  session.sessionDraftAvailable,
   session.sessionReload,
   session.sessionEnd,
   session.sessionCompact,
@@ -25,10 +29,13 @@ export const catalog: readonly EventDef[] = [
   prompts.commandInvoke,
   prompts.commandOperation,
   prompts.promptSubmit,
+  prompts.promptExpansionPrepare,
+  prompts.promptBlocked,
   prompts.promptCompose,
   prompts.skillPrompt,
   // tools
   tools.toolCall,
+  tools.toolPrepare,
   tools.toolOperation,
   tools.toolCheck,
   tools.toolDescribe,
@@ -43,16 +50,29 @@ export const catalog: readonly EventDef[] = [
   coreTurns.promptQueued,
   coreTurns.assistantText,
   coreTurns.toolResult,
+  coreTurns.toolBatchResult,
+  coreTurns.turnStopPrepare,
+  coreTurns.toolProgress,
   coreTurns.turnFailed,
+  servicePlanTask,
+  planTaskCreatePrepare,
+  planTaskCompletePrepare,
+  planTasksUpdated,
+  coreTurns.turnFailureObserve,
   coreTurns.turnInterrupted,
   coreTurns.turnUsage,
   coreTurns.subagentStart,
+  coreTurns.subagentStopPrepare,
   coreTurns.subagentComplete,
   coreContext.contextCompacted,
   coreContext.contextCompacting,
+  coreContext.contextCompactionPrepare,
   coreContext.contextPressure,
   coreContext.modelCapabilities,
+  coreContext.modelSwitchPrepare,
+  coreContext.modelSwitchComplete,
   coreContext.agentInstructions,
+  coreContext.instructionsLoaded,
   coreContext.agentFinish,
   // interface
   ui.uiConfigure,
@@ -88,6 +108,12 @@ export const catalog: readonly EventDef[] = [
   coreServices.serviceSkillsLoad,
   coreServices.serviceProjectQuery,
   coreServices.serviceSandboxRun,
+  coreServices.serviceWorkflowJavaScriptRun,
+  coreServices.serviceWorkflowJavaScriptStart,
+  coreServices.serviceWorkflowJavaScriptTemplates,
+  coreServices.serviceWorkflowPluginTemplates,
+  coreServices.serviceWorkflowTurnAllowance,
+  coreServices.serviceWorkspaceReadSnapshot,
   coreServices.servicePermissionReview,
   coreServices.servicePermissionInvalidate,
   coreServices.serviceContextControl,
@@ -106,9 +132,15 @@ export const catalog: readonly EventDef[] = [
   coreServices.serviceShellExec,
   coreServices.serviceShellExecOutput,
   coreServices.serviceShellExecKill,
+  coreServices.serviceAgentType,
   coreServices.serviceAgentSpawn,
+  serviceAgentTaskStart,
+  serviceAgentTaskControl,
+  serviceAgentTaskContinue,
+  taskUpdated,
   coreServices.serviceAgentOpen,
   coreServices.serviceWorkflowRun,
+  coreServices.serviceWorkflowWeb,
   coreServices.serviceTodoUpdate,
   coreServices.serviceFileRead,
   coreServices.serviceFileReadText,
@@ -133,3 +165,20 @@ export {
 } from "./ui.js";
 
 export * from "./storage.js";
+export * from './background-tasks.js';
+export * from './plan-tasks.js';
+export { instructionLoadSchema, type InstructionLoad } from "./core-context.js";
+export {
+  subagentDisallowedToolsSchema, subagentReasoningEffortSchema, subagentProgressSchema,
+  subagentProgressToolNameSchema, type SubagentProgress, subagentWorktreeSchema, type SubagentWorktree,
+  subagentActivitySchema, type SubagentActivity, workflowWorkerAttemptsSchema, type WorkflowWorkerAttempt,
+  workflowWorkerAttemptLimit, workflowWorkerActivityLimit,
+  subagentTypeNameSchema, subagentDefinitionSchema, subagentTypesSchema, type SubagentDefinition,
+  workflowJavaScriptDependencyRequestsSchema, workflowJavaScriptDependenciesSchema, workflowJavaScriptTemplateActionSchema,
+  workflowTotalTokenBudgetSchema, workflowTurnAllowanceResultSchema, workflowJavaScriptTemplateQuerySchema,
+  workflowJavaScriptTemplateNameSchema, workflowJavaScriptTemplateScopeSchema, matchesWorkflowJavaScriptTemplateScope,
+  resolvedPluginWorkflowSchema,
+  readableWorkflowPhase,
+  type WorkflowJavaScriptTemplateQuery, type WorkflowJavaScriptTemplateCatalog, type WorkflowJavaScriptTemplateScope,
+  type WorkflowJavaScriptDependencyRequest, type WorkflowJavaScriptDependency,
+} from "./core-services.js";

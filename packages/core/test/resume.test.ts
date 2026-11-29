@@ -6,6 +6,54 @@ import { AgentCore, replayTranscript, ScriptedProvider } from "../src/index.js";
 import type { SessionEvent } from "@agent-compositor/session";
 import { TokenBudget } from "@agent-compositor/context";
 
+it.each([false,true])('keeps notebook image delivery and replay consistent with a hook replacement (%s)', async replace => {
+  const cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'notebook-image-'));
+  const data = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/X1sAAAAASUVORK5CYII=';
+  const journal: SessionEvent[] = [];
+  const sessions = { create: async () => {}, append: async (_id: string, events: SessionEvent[]) => { journal.push(...events); } };
+  const args = { path: 'plots.ipynb', format: 'notebook-image', offset: 1, output: 2 };
+  const provider = new ScriptedProvider([{ toolCalls: [{ name: 'read', args }] }, { text: 'I received the plot.' }]);
+  const core = new AgentCore({ cwd, provider, sessions });
+  if (replace) core.host.registerPlugin({name:'image-rewrite',version:'1.0.0',trust:'trusted'}, {
+    'tool.result':(event,$)=>event.ok ? $.next({...event,replacementModelText:'Image withheld'}) : undefined,
+  });
+  const observations: unknown[] = [];
+  core.subscribe(event => {
+    if (event.kind === 'catalog' && event.event === 'tool.result') observations.push(event.input);
+  });
+  try {
+    await fs.writeFile(path.join(cwd, args.path), JSON.stringify({ nbformat: 4, cells: [
+      { cell_type: 'code', source: '', outputs: [
+        { output_type: 'display_data', data: { 'image/png': 'mislabeled-payload' } },
+        { output_type: 'display_data', data: { 'image/png': data } },
+      ] },
+    ] }));
+    await core.submit('Inspect the second saved plot.');
+    const actual = provider.requests[1].messages.find(message => message.role === 'tool');
+    const images = [{ mimeType: 'image/png', data }];
+    expect(actual?.name).toBe('read');
+    if (replace) {
+      expect(actual?.content).toBe('Image withheld');
+      expect(actual).not.toHaveProperty('images');
+    } else {
+      expect(actual?.content).toContain('notebook cell 1, output 2');
+      expect(actual?.images).toEqual(images);
+    }
+    expect(observations[0]).toMatchObject({ output: { image: { cell: 1, output: 2, mimeType: 'image/png' } } });
+    expect(JSON.stringify(observations)).not.toContain(data);
+    const restored = replayTranscript(journal).find(message => message.role === 'tool');
+    expect(restored?.toolCallId).toBe(actual?.toolCallId);
+    expect(restored?.content).toBe(actual?.content);
+    expect(restored?.images).toEqual(actual?.images);
+    expect(await core.invokeTool('read', args)).toMatchObject({ ok: true, output: { image: { mimeType: 'image/png' } } });
+    expect(core.getMessages().at(-1)).not.toHaveProperty('images');
+    expect(await core.invokeTool('read', { ...args, output: 1 })).toMatchObject({ ok: false, error: expect.stringContaining('no supported PNG or JPEG') });
+  } finally {
+    await core.close();
+    await fs.rm(cwd, { recursive: true, force: true });
+  }
+});
+
 describe("replayTranscript", () => {
   it("rebuilds a full turn: user → assistant(toolCalls) → tool result → assistant text", () => {
     const events: SessionEvent[] = [

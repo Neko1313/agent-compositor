@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Cell } from "../src/cell.js";
 import { SurfaceGrid } from "../src/grid.js";
+import { retainRenderRow } from "@agent-compositor/protocol";
 
 const row = (text: string, style: Partial<Cell> = {}): Cell[] =>
   [...text].map((ch) => ({ ch, ...style }));
@@ -68,5 +69,47 @@ describe("SurfaceGrid", () => {
     expect(segs.map((s) => s.text)).toEqual(["a", "b"]);
     expect(segs[1].style.inverse).toBe(true);
     expect(segs[0].style.inverse).toBeUndefined();
+  });
+
+  it("preserves unchanged row segments across frames and invalidates updated styles, edits, and cursors", () => {
+    const g = new SurfaceGrid();
+    expect(g.applyFull([row("first"), row("second")])).toBe(true);
+    const first = g.renderSegments(0);
+    const second = g.renderSegments(1);
+    expect(g.applyFull([row("first"), row("second")])).toBe(false);
+    expect(g.renderSegments(0)).toBe(first);
+    expect(g.renderSegments(1)).toBe(second);
+
+    expect(g.applyFull([row("first"), row("second", { bold: true })])).toBe(true);
+    expect(g.renderSegments(0)).toBe(first);
+    expect(g.renderSegments(1)).not.toBe(second);
+    expect(g.renderSegments(1)[0].style.bold).toBe(true);
+    g.applyOps([{ op: "set", row: 1, col: 0, cells: row("S", { bold: true }) }]);
+    const updated = g.renderSegments(1);
+    expect(updated[0].text).toBe("Second");
+
+    const cursor = g.renderSegments(1, { row: 1, col: 1 });
+    expect(cursor[1].style.inverse).toBe(true);
+    expect(g.renderSegments(1, { row: 1, col: 1 })).toBe(cursor);
+    expect(g.renderSegments(1, { row: 1, col: 2 })[1].text).toBe("c");
+    expect(g.renderSegments(1)).toBe(updated);
+    g.applyOps([{ op: "scroll", rows: 1 }]);
+    expect(g.renderSegments(0)).toBe(updated);
+  });
+
+  it("reuses moved immutable rows, copies edits and applies raster masks", () => {
+    const g = new SurfaceGrid();
+    const retained = retainRenderRow(row("abc", { bold: true }));
+    g.applyFull([row("first"), retained]);
+    const segments = g.renderSegments(1);
+    g.applyFull([retained, retained]);
+    expect(g.renderSegments(0)).toBe(segments);
+    g.applyOps([{ op: "set", row: 0, col: 1, cells: row("Z") }]);
+    expect(g.toLines()).toEqual(["aZc", "abc"]);
+    expect(g.renderSegments(1)).toBe(segments);
+    g.applyFull([retained], { row: 0, column: 1, rows: 1, columns: 1 });
+    expect(g.toLines()).toEqual(["a c"]);
+    g.applyFull([retained]);
+    expect(g.renderSegments(0)).toBe(segments);
   });
 });

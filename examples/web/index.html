@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,interactive-widget=resizes-content">
+  <title>Compositor</title>
+  <link rel="stylesheet" href="/demo.css">
+  <script type="module" src="/demo.js"></script>
+  <script type="module" src="/workflows.js"></script>
+</head>
+<body>
+  <div class="console">
+    <header class="app-bar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <h1 id="host-title">Compositor</h1>
+      </div>
+      <div class="app-actions">
+        <p id="status" role="status">Connecting…</p>
+        <button id="task-toggle" type="button" popovertarget="task-monitor" aria-label="Background tasks" hidden>
+          Tasks<span id="task-active-count" aria-hidden="true" hidden></span>
+        </button>
+        <button id="workflow-toggle" type="button" aria-haspopup="dialog" aria-controls="workflow-drawer" aria-expanded="false" hidden>
+          <span class="icon-workflows" aria-hidden="true"></span>Workflows
+        </button>
+      </div>
+    </header>
+    <p id="host-error" role="alert" hidden></p>
+    <section id="task-monitor" popover="auto" aria-labelledby="task-monitor-title">
+      <div class="task-monitor-heading">
+        <h2 id="task-monitor-title">Background tasks</h2>
+        <button id="task-monitor-close" type="button" popovertarget="task-monitor" popovertargetaction="hide" aria-label="Close Background tasks" title="Close Background tasks">
+          <span class="icon-close" aria-hidden="true"></span>
+        </button>
+      </div>
+      <p id="task-load-error" role="alert" hidden>Could not refresh tasks. Reopen the task list to retry.</p>
+      <p id="task-stop-error" role="alert" hidden>Could not stop the task. Try again.</p>
+      <ul id="task-list" role="list"></ul>
+    </section>
+
+    <main class="workspace" aria-label="Chat">
+      <div class="chat chat-empty" id="chat-surface">
+        <section aria-label="Conversation" id="conversation" tabindex="0">
+          <div id="empty">
+            <span class="brand-mark welcome-mark" aria-hidden="true"></span>
+            <h2>What can I help with?</h2>
+            <p id="demo-description" hidden>Try a conversation with the local demo provider.</p>
+          </div>
+        </section>
+
+        <div class="chat-bottom">
+          <button id="jump-to-latest" type="button" aria-label="Scroll to latest message" title="Scroll to latest message" hidden>
+            <span class="icon-arrow" aria-hidden="true"></span>
+          </button>
+          <div id="interactions" class="human-interactions" aria-label="Requests from Compositor" hidden></div>
+          <details id="plan-task-monitor" open hidden>
+            <summary><span>Plan tasks</span><span id="plan-task-count" aria-live="polite"></span></summary>
+            <p id="plan-task-error" role="alert" hidden>Could not refresh the plan. Reopen it to retry.</p>
+            <ul id="plan-task-list" aria-label="Plan tasks" role="list"></ul>
+          </details>
+          <form id="composer">
+            <label class="visually-hidden" for="prompt">Message</label>
+            <div class="composer-box">
+              <textarea id="prompt" name="text" rows="1" maxlength="10000" required placeholder="Message Compositor…" aria-describedby="composer-shortcut"></textarea>
+              <div class="actions">
+                <p id="composer-shortcut">Enter to send <span aria-hidden="true">·</span> Shift+Enter for a new line</p>
+                <button id="stop" class="composer-action" type="button" aria-label="Stop" title="Stop response" disabled>
+                  <span class="icon-stop" aria-hidden="true"></span>
+                </button>
+                <button id="send" class="composer-action" type="submit" aria-label="Send" title="Send message" disabled>
+                  <span class="icon-arrow" aria-hidden="true"></span>
+                </button>
+              </div>
+            </div>
+          </form>
+          <div id="demo-examples" class="examples" aria-label="Example prompts" hidden>
+            <button type="button" data-prompt="Save a demo note: Check the browser flow">Try an approval</button>
+            <button type="button" data-prompt="Ask me a question">Try a questionnaire</button>
+            <button type="button" data-prompt="Run a demo workflow">Try a workflow</button>
+            <button type="button" data-prompt="Run a JavaScript workflow">Try a JavaScript workflow</button>
+            <button type="button" id="background-javascript-example" data-prompt="Start a background JavaScript workflow" hidden>Try background JavaScript</button>
+          </div>
+        </div>
+      </div>
+    </main>
+
+    <dialog id="workflow-drawer" aria-labelledby="workflows-title">
+      <section id="workflows" hidden>
+        <div class="workflow-heading">
+          <h2 id="workflows-title">Workflows</h2>
+          <div class="workflow-heading-actions">
+            <button type="button" id="workflow-refresh">Refresh</button>
+            <button type="button" id="workflow-close" aria-label="Close Workflows" title="Close Workflows" autofocus>
+              <span class="icon-close" aria-hidden="true"></span>
+            </button>
+          </div>
+        </div>
+        <p id="workflow-error" class="workflow-error" role="alert" hidden></p>
+        <p id="workflow-notice" role="status" hidden></p>
+        <label for="workflow-run">Run</label>
+        <select id="workflow-run" disabled><option>Loading runs…</option></select>
+        <div id="workflow-detail" hidden>
+          <p id="workflow-run-status"></p>
+          <p id="workflow-run-source" hidden>Source run <code id="workflow-run-source-id"></code></p>
+          <progress id="workflow-progress" aria-label="Workflow progress"></progress>
+          <p id="workflow-run-error" class="workflow-error" hidden></p>
+          <p id="workflow-run-owner" class="workflow-phase" hidden>Control the run in its owning host, or refresh after it exits.</p>
+          <div id="workflow-controls" class="workflow-controls"></div>
+          <section id="workflow-interactions" class="human-interactions" aria-labelledby="workflow-interactions-title" hidden>
+            <h3 id="workflow-interactions-title">Worker requests</h3>
+            <div id="workflow-interaction-cards"></div>
+          </section>
+          <details class="workflow-output" id="workflow-log" hidden>
+            <summary>Run log</summary>
+            <pre id="workflow-log-text" tabindex="0" aria-label="Run log"></pre>
+          </details>
+          <h3 id="workflow-stages-title">Stages</h3>
+          <div id="workflow-stages" aria-labelledby="workflow-stages-title"></div>
+          <div id="workflow-stage-detail" hidden></div>
+          <section class="workflow-output" id="workflow-output" aria-labelledby="workflow-output-title" hidden>
+            <h3 id="workflow-output-title">JavaScript result</h3>
+            <pre id="workflow-output-json" tabindex="0" aria-labelledby="workflow-output-title"></pre>
+          </section>
+          <details id="workflow-save" hidden>
+            <summary>Save as template</summary>
+            <form id="workflow-save-form">
+              <p id="workflow-save-script-help" hidden>Save the approved JavaScript source. Choose arguments and dependencies when starting a new run.</p>
+              <label for="workflow-template-name">Name</label>
+              <input id="workflow-template-name" required maxlength="64" pattern="[a-z0-9][a-z0-9\-]{0,63}" placeholder="release-review">
+              <label for="workflow-template-scope">Scope</label>
+              <select id="workflow-template-scope">
+                <option value="project">Project</option>
+                <option value="user">User</option>
+              </select>
+              <div class="workflow-controls"><button type="submit">Save template</button></div>
+            </form>
+          </details>
+        </div>
+        <form id="workflow-templates" aria-labelledby="workflow-templates-title" hidden>
+          <h3 id="workflow-templates-title">Saved templates</h3>
+          <p id="workflow-templates-empty" hidden>There are no saved templates in this workspace.</p>
+          <div id="workflow-template-controls">
+            <label for="workflow-template">Template</label>
+            <select id="workflow-template" aria-describedby="workflow-template-description workflow-template-usage" required></select>
+            <p id="workflow-template-description" class="workflow-template-summary" hidden></p>
+            <p id="workflow-template-usage" class="workflow-template-summary" hidden></p>
+            <div id="workflow-template-graph-input">
+              <label for="workflow-template-input">Input <span>(optional)</span></label>
+              <textarea id="workflow-template-input" rows="2" maxlength="2000"></textarea>
+            </div>
+            <div id="workflow-template-javascript-input" hidden>
+              <label for="workflow-template-args">JSON arguments <span>(optional)</span></label>
+              <textarea id="workflow-template-args" rows="2" maxlength="2000" spellcheck="false"></textarea>
+              <details id="workflow-template-dependencies" hidden>
+                <summary>Child workflows <span>(optional)</span></summary>
+                <div id="workflow-template-dependency-list" role="group" aria-label="Saved JavaScript child workflows"></div>
+              </details>
+              <div id="workflow-template-revision" hidden>
+                <label><input id="workflow-template-reuse" type="checkbox"> Reuse results from the selected run</label>
+              </div>
+            </div>
+            <div class="workflow-controls">
+              <button id="workflow-template-start" type="submit">Start template</button>
+            </div>
+          </div>
+        </form>
+      </section>
+    </dialog>
+  </div>
+</body>
+</html>

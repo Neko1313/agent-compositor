@@ -93,6 +93,7 @@ export function mergeSettings(a: any, b: any): any {
 export class ProjectStorage {
   inheritedSettings?: (name: string) => Promise<any>;
   contributions: Record<string, any> = {};
+  mcpOverrides?: {servers: Record<string, unknown>; strict: boolean};
   paths: ReturnType<typeof storagePaths>;
   constructor(cwd: string, public env: NodeJS.ProcessEnv = process.env) {
     this.paths = storagePaths(cwd, env);
@@ -158,6 +159,27 @@ export class ProjectStorage {
     await atomicJson(file, value);
   }
   async config(name: string) {
+    if (name !== 'mcp.json') return this.readConfig(name);
+    const overrides = this.mcpOverrides;
+    if (overrides?.strict) return {mcpServers: structuredClone(overrides.servers)};
+    const fromEnv = this.env.AGENT_MCP_CONFIG ?? process.env.AGENT_MCP_CONFIG;
+    let config: Record<string, unknown>;
+    if (fromEnv?.trim()) {
+      try {
+        const value = JSON.parse(fromEnv);
+        if (!value || typeof value !== 'object' || Array.isArray(value)) throw Error('Expected an object');
+        config = value;
+      } catch { throw Error('AGENT_MCP_CONFIG is not valid MCP configuration'); }
+    } else config = await this.readConfig(name);
+    if (!overrides) return config;
+    const configured = config.mcpServers;
+    if (configured !== undefined && (!configured || typeof configured !== 'object' || Array.isArray(configured))) {
+      throw Error('MCP configuration requires an object for mcpServers');
+    }
+    return {...config, mcpServers: {...configured, ...structuredClone(overrides.servers)}};
+  }
+
+  private async readConfig(name: string) {
     return mergeSettings(
       structuredClone(this.contributions[name] ?? {}),
       await readSettings(

@@ -48,6 +48,10 @@ The assembled application accepts these settings in `agent-compositor.json`:
 - `agent.builtinTools` selects standard file/shell/Todo tools. Omitting it keeps
   the existing defaults. `agent.controlTools` selects `task`, `ask_user`,
   `ask_questions` and `tool_help`; an empty array removes all automatic helpers.
+- `agent.deferredTools` names schemas initially withheld from model requests. An
+  exact-name `tool_help` lookup makes the selected schema available for the
+  rest of the current turn. See
+  [tool discovery](agent-features.md#prompt-caching-and-efficient-tool-use).
 - `agent.tools` is the final model-facing allowlist, including extension tools.
   Calls through interactive `invokeTool` also obey it. An empty array means no
   tools; omission permits the composed set.
@@ -161,6 +165,16 @@ write or the exact shell command and supplied options. The permission
 its command tokens can lose quoting present in the original shell text.
 Attachment requests can omit `input`. The callback can return a boolean
 for a one-call decision. Its abort signal identifies requests that have expired.
+
+A tool can define `approvalReview(args)` to build a short `summary` and a full
+UTF-8 text `document` of up to 64 KiB from the normalized arguments. The callback is synchronous.
+Core exposes the result as `request.review`, requires a one-time decision from
+the human, and executes only the reviewed argument snapshot. An explicit policy
+deny still blocks the tool. Ink shows the document in its scrollable approval
+view. Configured AG-UI integrations send its digest and size in the approval
+event, then serve the verified document through the authorized approval endpoint.
+The web client returns the document receipt with its approval. Tool authors can
+set `mainOnly: true` to keep a tool out of delegated subagent calls.
 
 Host `onApproval(request, context?)` and `onAsk(request, context?)` callbacks also
 receive an immutable `CoreHumanRequestContext` from the producing Core. Existing
@@ -399,6 +413,15 @@ provide its optional preview callback; without it the ordinary help schema and
 behavior remain available. Repeated identical help/preview observations use the
 existing [query recovery bounds](#repeated-query-recovery).
 
+### Advisor route
+
+An SDK host can enable the Advisor by passing
+`advisor: () => ({profile: 'review', model: 'reviewer-model'})` to `AgentCore`.
+Return `undefined` to withhold it. The configured model stream must route the
+consultation using the request's `profile` and `model` fields. It receives a
+text-only request with an empty tool list. The ordinary tool policy, usage
+accounting and cancellation apply.
+
 ## Replace execution strategies
 
 `service.shell.jobs` inspects core-owned background shell metadata, and
@@ -450,7 +473,72 @@ keeps its original origin when later called inside another service. The host
 captures the actual plugin instance and effective signal with the capability,
 independently of plugin-writable event fields. Core-owned user-tool operations
 retain their own accounting even when invoked through a background handle.
-See the configured frontend's [request windows and limits](02-ui.md#experimental-opentui-application-frontend).
+See the terminal frontend's [request ownership](02-ui.md#request-ownership).
+
+### System prompt sections
+
+`service.agent.instructions` supplies the base behavior for a model turn.
+The core calls it with `toolNames`, the effective tool names for that turn after
+service overrides and worker restrictions. The field is optional for callers
+that invoke the service directly. It describes the model's available tools,
+whose calls still go through runtime permission checks. The core then asks
+`prompt.compose` for additional sections. A plugin can append one section while
+keeping the order returned by subsequent hooks:
+
+```typescript
+export default {
+  'prompt.compose': async (_event, $) => {
+    const result = await $.next();
+    return { sections: [
+      ...(result?.sections ?? []),
+      { id: 'example.output', text: 'Use repository-relative paths in reports.' },
+    ] };
+  },
+};
+```
+
+The core uses up to 32 candidate sections and 24,000 additional characters.
+It keeps the first valid section for each ID and appends full sections in order.
+The resulting instructions count toward the context budget. They are rebuilt
+for each turn, including subagent turns, and stay out of the session transcript.
+Render-only plugins cannot contribute system instructions.
+
+An embedding can return `pathInstructions` in `CorePreparedPrompt` from
+`AgentCoreOptions.preparePrompt`. These sections count as system context
+from the first model request and share IDs with sections returned later
+by the file-tool loader. Their text stays out of the prepared user message
+and the journal. The preparation callback receives the current workspace,
+an authorization callback and a grant callback for user-authored references.
+An interceptor can forward the prepared value to retain its sections.
+
+An embedding can set `projectInstructionRoot` to a canonical checkout path
+for host-loaded instruction sources above the working directory. The
+preparation context's `authorizeInstructions` callback applies read policy to
+those sources. Its ordinary attachment callback and tool workspace keep their
+own boundaries.
+
+An embedding can supply `AgentCoreOptions.preparePathInstructions` for
+discovery after successful native model reads and before native model edits or
+writes. It receives the canonical file path, the calling core's workspace, the
+turn's previously seen section IDs and its cancellation signal. Use the
+supplied `authorize` callback to check each instruction file before reading it.
+Return stable IDs for every section applicable to the target. You can return
+empty text for an already seen ID so the core can still check whether that
+section was part of the request that generated the mutation. An empty text
+can also mark a scope with no instructions as checked for the rest of the turn.
+The core adds new sections after startup instructions on the next model
+request and enforces a separate 120,000 UTF-8 byte turn limit. A model mutation
+that needs a new section returns a tool error and leaves the target unchanged.
+Custom turn strategies should retain the scoped system message in their
+model requests and pass the original streamed tool-call IDs to execution.
+
+Plugins can observe admitted sources through `instructions.loaded`.
+The event carries the file path, memory type, and load reason, plus the
+matching patterns, triggering path or import parent when applicable. It
+contains source metadata only and stays in the host's plugin bus. Startup
+sources are announced once per core instance and discovered sources once
+per file per turn. Embedders can supply metadata with
+`startupInstructionSources` and `PathInstructionSection.sources`.
 
 ### Truncated model responses
 
@@ -473,6 +561,21 @@ errors retain their existing stop behavior. Custom `service.agent.run` strategie
 own their recovery policy.
 
 ### Context compaction
+
+Providers can classify a terminal error with `ProviderEvent.errorCode` or
+throw a `ProviderError` carrying the same code. The default turn strategy
+retries `context_overflow` once after a compaction that changes the transcript.
+When an adapter supplies a code, it takes precedence over the displayed error
+message. Older adapters fall back to matching common context limit messages.
+Transport size limits, rate limits, and authentication failures surface as
+provider errors.
+
+Within a running session, three consecutive refills in fewer than three
+completed model exchanges after automatic compaction stop further automatic
+compaction for the same model and context window. If the request still fits,
+the loop can continue without speculative compaction. If the context is
+exhausted, the turn stops with its saved progress. Explicit compaction and a
+conversation clear reset this guard.
 
 `TokenBudget.applyCapacity(capacity, overrides)` resolves provider limits against
 the caller's configuration without replacing it. `outputReserve` exposes the
@@ -558,6 +661,15 @@ and token counters. At most four such operations may run; each has a five-minute
 lifetime including approval waits. Idle calls retain the normal interactive
 `invokeTool` behavior. Embedders can use `invokeUserTool` for the same routing.
 
+Embedders can use `core.tryRunUserTool(name, args)` to reserve the Core for one
+direct user action. An accepted handle provides `turnId`, `completion`, and a
+`cancel()` method scoped to the operation. Work begins on the next microtask,
+allowing the host to attach the caller's approval and question channel using
+`turnId`. The tool uses the same policy and isolated audit records as other
+user operations. This entry point leaves the transcript untouched and starts
+no model turn. It returns `undefined` when an exclusive reservation is
+unavailable, including during active work or a journal or plugin barrier.
+
 User operations share session token accounting, but their results do not enter
 the model conversation or reset its failure/completion state. Auxiliary model
 calls still consume session budget; accounting does not reserve future tokens
@@ -612,7 +724,15 @@ from `@agent-compositor/core`. It exposes:
 
 The host still prepares the prompt and emits turn lifecycle events. A strategy
 returns `{ value: { text, error?, metadata?, usage? } }`; the host records the
-final answer and completion/failure. For example, middleware can observe a
+final answer and completion/failure. The optional
+`AgentCoreOptions.resolveUserPromptTool` receives the submitted and rewritten
+text for a direct user prompt. It can return `{tool, args, prompt}` to prepend
+one guarded tool call to the turn with the supplied model-facing prompt. The
+call's result enters conversation history and a tool failure ends the turn.
+Provide `formatResult(output)` to finish the turn with a local response.
+The configured app uses this path for `/skill` and `/loop`.
+
+Middleware can observe a
 default turn without implementing its algorithm:
 
 ```ts
@@ -666,6 +786,78 @@ active invocations, and closing a hooks host revokes its remaining emissions.
 The two-argument behavior and ordinary budget policy remain available. Do not
 serialize live signals into an extension payload.
 
+Plugins can pass an operation signal to `$.emit(name, input, signal)`.
+The operation uses both that signal and the plugin SDK's existing lifetime.
+This also lets a trusted plugin cancel a specific `$.background()` operation
+without unloading the plugin or cancelling another background operation.
+
+A trusted workflow plugin can call `$.captureBackgroundHumanOwner?.()` before
+detaching from an authorized tool call. When the host supplies an owner,
+`owner.open({runId, generation, signal})` binds input to one attempt. Run the
+worker scheduler through `attempt.run` and call `attempt.close()` during cleanup.
+Core attaches the scope when that plugin instance spawns a worker through its
+background SDK. The attempt, plugin and Core lifetimes all revoke the scope.
+See [AG-UI worker input](architecture.md#ag-ui-and-the-browser-example) for a
+host that routes these requests after the chat turn.
+
+`service.agent.spawn` accepts a configured `profile`, request-local
+`reasoningEffort`, and a list of `disallowedTools`. Core carries tool exclusions
+into descendant agents and checks them independently of permission rules and
+plugin tool lists. The reasoning setting flows to model requests in that
+worker's context. An explicit effort on a descendant sets its own value.
+When a caller supplies `outputSchema`, it needs to leave `StructuredOutput`
+available to the worker.
+
+An in-process caller of `service.agent.spawn` can supply `onProgress(snapshot)`.
+A snapshot contains cumulative `tokens` and `toolCalls` for that worker and
+can include `currentTool` and `lastTool: { name, ok }`. The names describe calls
+handled by that worker. Token totals use the Core's normal model accounting.
+The observer receives a final snapshot with no active tool at settlement.
+Core ignores observer errors and does not wait for returned promises.
+
+`onActivity(event)` is an optional in-process observer on `service.agent.spawn`
+for the individual worker's model steps, tool states and human input states.
+The events contain metadata such as a registered tool name and outcome. Core
+delivers events in order and ends observation on cancellation or settlement.
+Workflows uses this observer to build its per-attempt history.
+
+Use `drainOnAbort: true` on `service.agent.spawn` when replacing an attempt.
+Core binds cancellation to that call and waits for its worker and descendant
+cleanup before returning the abort. Pass the attempt's signal both in the
+payload and to the service call. A trusted host that replaces the spawn service
+provides the same drain guarantee for that option.
+
+Set `isolation: 'worktree'` on `service.agent.spawn` for a separate worker
+checkout. An embedder provides `createSubagentWorktree({ cwd, agentId, signal })`
+on `AgentCoreOptions`. Return an absolute working directory, its branch, and a
+`close()` callback that returns `removed` or `retained`. Core drains the
+worker before closing the lease and calls optional `onWorktree` observers with
+the active and final checkout states. The CLI provides a Git-backed adapter.
+When the worker starts in a subdirectory, the lease can also return the
+checkout's absolute `root` for overlap checks.
+Core adds system instructions with the effective worker directory, the
+corresponding source directory, and guidance for working with relative paths
+and reporting changes. A worker's explicit system prompt can coexist with
+these instructions. Ordinary descendants receive the same worktree context.
+
+An embedder can provide `prepareSubagentWorktreeContext({ cwd, signal })`
+to build startup instructions and reference resolvers for the leased
+checkout. Core calls it once for the new checkout and uses that context for
+the worker and its ordinary descendants in the same checkout. If preparation
+fails or is cancelled, Core still closes the lease. The configured CLI and
+Web app load the instructions from the leased checkout.
+
+`service.workspace.readSnapshot` captures bounded UTF-8 text from a regular
+file in an attached workspace. The caller supplies `path` and `maxBytes` up to
+256 KiB. Core requires the stock `read` tool and an existing allow decision for
+the canonical path. Tool guards can still deny it. A file-backed review can use
+the captured text directly without reopening the file during execution.
+
+Tools can opt an input into `ToolSpec.requiresManualApproval(args)`. Core
+honors permission denials and asks the user once for permitted inputs that opt
+in. The automatic permission reviewer receives no such input and approval
+doesn't persist a wider rule for future calls.
+
 Core-owned terminal records preserve cooperative plugin observation after an
 operation is cancelled. Their SDK authority remains the original cancelled
 authority; observation does not grant new effects. A shared 1000 ms grace starts
@@ -715,6 +907,213 @@ through the public API. Render-only plugins cannot call non-UI mutation services
 from other hooks either. Private forms retain their guarded host channel.
 `await $.auth.status()` uses the replaceable service; synchronous field reads on
 the returned handle retain the legacy host snapshot for source compatibility.
+
+### Background subagent tasks
+
+The `task` tool waits for its worker by default. `runInBackground: true` admits
+an ordinary delegated subagent under the current Core and returns its ID, label
+and state immediately. It uses the same named role selection, tools, permissions
+and worker budget as a foreground call. This option is available in the
+session owner. Delegated workers can still use the foreground tool where allowed.
+
+`service.agent.task.start` is the interceptable admission service.
+`service.agent.task.control` lists tasks, reads one result, or stops one task
+and waits for cleanup. Integrations can subscribe to metadata-only `task.updated`
+events or call `core.listBackgroundTasks()` for a synchronous snapshot.
+`task_control` exposes the same operations to the model. Stop participates in
+the normal model tool permission policy. User-facing controls can stop an
+owned task independently of the current model turn.
+
+Each Core supports up to four active tasks and keeps the latest 32 settled
+tasks available. A result contains up to 4,000 characters of worker text.
+Normal completion or failure queues one harness-authored follow-up. Interrupting
+the main turn leaves its background workers active and pauses automatic replies
+until the conversation continues. Stop cancels only the selected worker and
+does not schedule a follow-up. Clear and close abort and drain all owned workers.
+
+With a session journal, the Core records admission before starting the worker
+and commits its result before publishing settlement. Resuming the same session
+restores recent task IDs, statuses and results. A worker with no terminal record
+appears as stopped. Replay does not run workers, reissue pending approvals, or
+send fresh completion prompts. Clearing the session removes the restored task
+list on subsequent resumes. Forked sessions do not inherit tasks. Embeddings
+without a journal retain tasks in memory. One-shot CLI execution closes the
+session when its main response finishes.
+
+`task({ prompt, resumeFromTaskId })` sends follow-up instructions to a saved
+worker context and returns a new background task ID. The source task remains
+available under its original ID. The host equivalent is the interceptable
+`service.agent.task.continue` service. A checkpoint must belong to the current
+session and come from a completed or stopped ordinary worker. The child
+inherits its original role and system override and uses the current tool and
+permission policies. Previous tool calls are context for the model. They are
+not executed by replay.
+
+Worker checkpoints are private journal data containing up to 256 KiB of
+conversation, including tool messages. They are never included in task status
+or update events. The built-in loop saves the prepared input and the results
+of each fully settled tool batch. It clears the checkpoint before admitting
+the next batch. If a worker stops mid-batch, the task keeps its stopped status
+and cannot be continued from older context whose knowledge of side effects may
+be stale. A legacy, oversized, or failed task may also have no checkpoint.
+
+### Named subagent roles
+
+Declare project or user roles with `agent.subagents` in the regular
+composition file. For example, in a project's
+`.agent-compositor/agent-compositor.jsonc`:
+
+```jsonc
+{
+  "agent": {
+    "subagents": {
+      "reviewer": {
+        "description": "Inspect source and report review findings.",
+        "instructions": "Read the requested files and cite evidence for each finding.",
+        "allowedTools": ["read", "glob", "grep"],
+        "maxSteps": 8
+      }
+    }
+  }
+}
+```
+
+Select a role with `task({prompt, agentType: 'reviewer'})` or with
+`agent(prompt, {agentType: 'reviewer'})` in a JavaScript workflow. Set
+`enabled: false` to disable the role in a layer. Optional fields include
+`profile`, `reasoningEffort`, `disallowedTools`, and `maxTokens`. A role's tool
+list intersects the tools available in the parent and runs under the host's
+ordinary tool permissions. The role's instructions augment the Core's base
+instructions for the worker.
+
+Set `autoCompactWindow` to a token count from 256 to 1,000,000 in JSONC or
+Markdown. It lowers the automatic compaction threshold for the worker, including
+prompt sections and tool schemas in the token estimate. A nested worker uses
+the tightest configured threshold from its worker ancestry. Existing compaction
+cadence and host limits still apply. The model's context window and output
+reserve are independent of this threshold. Hosts with compaction disabled keep
+it disabled for the role.
+
+Use `permissionMode: dontAsk` in Markdown or JSONC for a role that works with
+existing permissions. Tools and file references that require new approval
+are denied before automatic review or a human permission prompt. Existing
+allow rules and valid session approvals still apply. Descendants inherit
+`dontAsk`, including roles with `permissionMode: default`. The setting covers
+permission approvals, so ordinary questions through `ask_user` still use the
+host's question channel.
+
+Set `isolation: "worktree"` on a role to require an isolated Git checkout when
+it is selected through `task`, JavaScript Workflows, or `service.agent.spawn`.
+This requires a Git-backed host. Start a fresh task if a saved background
+worker's role has since changed to require isolation.
+
+Set `background: true` to schedule `task` in the background when the role is
+selected by the main agent in an interactive session. The tool returns the
+session-owned task ID, including when the call passed `runInBackground: false`.
+Role scheduling defaults are disabled for one-shot CLI prompts and nested
+`task` calls. JavaScript `agent()` keeps the lifetime of its workflow. An
+embedder can disable the role default with `taskBackgroundDefaults: false`.
+
+Set `omitClaudeMd: true` to run the role and its delegated workers without
+automatically loaded user and project instruction files. This covers startup
+instructions and nested rules discovered on reads, edits, and `@` references.
+Explicit file previews and file reads still use the ordinary permissions.
+The host system prompt and role instructions remain in effect.
+Embedders can supply omittable startup text as `projectInstructions` and keep
+managed policy in `systemPrompt`. The worktree context callback and the
+prompt preparation context receive `omitProjectInstructions` for these roles.
+
+Declare `skills` on a role to preload up to 32 named skills before its first
+model request. JSONC accepts an array. Markdown accepts an array or
+comma-separated names. The configured host resolves project skills in the
+worker's checkout, including `.claude/skills`, with nearer directories taking
+precedence. Skills from user configuration and enabled plugins are also available.
+Preloads use the worker's `service.skills.load` resolver and existing `skills`
+permissions, without adding the skill tool to a role's allowed tool list. Missing
+skills, skills requiring approval, and skills marked `disable-model-invocation`
+are reported as unavailable in the worker context. Full bodies are injected as
+text within a 48,000-byte budget, and each delegated role loads its own list.
+`agent.skills: false` disables preloads in the configured host. Embedders can
+set `roleSkillPreloads: false` on `AgentCoreOptions`.
+
+Set `memory: user`, `memory: project` or `memory: local` on a JSONC or Markdown
+role to give that role persistent notes. The configured CLI and Web host use:
+
+| Scope | Directory for each role |
+| --- | --- |
+| `user` | `~/.claude/agent-memory/<role>` or `$AGENT_HOME/agent-memory/<role>` when set |
+| `project` | `.claude/agent-memory/<role>` under the owning Git checkout root, or the launch directory outside Git |
+| `local` | `$AGENT_HOME/projects/<project-id>/agent-memory-local/<role>` under private application storage |
+
+For a plugin-qualified role, the storage directory uses `plugin-` followed
+by the SHA-256 of its complete role ID so the same ID works across filesystems.
+
+The default application home for local scope is `~/.agent-compositor`. Project
+and local memory follow the application that launched a worktree worker. They
+survive cleanup of its checkout. The host includes a bounded preview of
+`MEMORY.md` and recent notes before the first model call when read policy allows
+it. Workers can call `agent_memory` to read the current preview or append a note.
+Each append writes a separate Markdown file under `notes/` and requires the
+normal tool permission for mutations. If the role declares an `allowedTools`
+list, include `agent_memory` to expose the tool. Review or edit the Markdown
+files directly to curate older notes. Embedders can supply a role-bound store
+with `prepareSubagentMemory` on `AgentCoreOptions`.
+
+The configured CLI and Web host also discover Markdown roles at startup. Save
+this example as `.claude/agents/reviewer.md`:
+
+```markdown
+---
+name: reviewer
+description: Inspect a change in a private checkout
+tools: Read, Glob, Grep
+model: inherit
+effort: medium
+maxTurns: 8
+isolation: worktree
+---
+Inspect the requested files and cite evidence for each finding.
+```
+
+Search order is `~/.claude/agents`, then the project's `.claude/agents` directories
+from the closest Git root through the launch directory. Each search includes
+subdirectories. A nearer definition wins by `name`, and explicit JSONC roles
+have the highest priority. Duplicate names within a single directory tree use
+the first definition in sorted scan order and produce a warning. Restart the
+app to pick up Markdown changes.
+
+Enabled Claude plugins can also supply roles through their `agents/`
+directory and the `agents` manifest field. A role in
+`review-kit/agents/security/audit.md` can be selected with
+`task` and `"agentType": "review-kit:security:audit"`. Use the same ID in
+a workflow. Role IDs include the plugin name and any directories below the
+declared agent directory. An explicit JSONC role with the same ID takes
+precedence. Reload applies plugin role changes to idle sessions, and disabled
+plugins stop contributing roles. [Plugin packaging](plugin-standard.md#claude-plugin-agents)
+
+The Markdown body supplies role instructions. The loader maps Claude tool names
+such as `Read` and `Bash` to `read` and `exec`. `tools` and `disallowedTools`
+accept exact names as a list or comma-separated text. `tools: "*"` inherits the
+parent tool set. `maxTurns` sets the Core step limit. Use `model: inherit`, a
+configured profile name, or a model ID that matches one configured profile.
+Unconfigured `haiku`, `sonnet`, `opus` and `fable` aliases inherit the session
+model. Use `profile` in place of `model` to require a specific profile. Markdown
+also accepts `background: true` for interactive `task` launches.
+Use `omitClaudeMd: true` in Markdown for a self-contained role.
+
+Invalid files, unsupported controls such as `hooks`, `mcpServers` and permission
+modes other than `default` or `dontAsk`, and argument-level tool patterns
+produce diagnostics and skip the affected roles. Symbolic links are skipped
+in conventionally discovered directories. Hosts using `fixedConfig` provide
+local roles explicitly. Activated plugin roles use the same composition path.
+Embedders can call `loadClaudeAgentRoles` from
+`@agent-compositor/app` to discover definitions for a Core they construct.
+
+Embedders supply a `subagentTypes` record on `AgentCoreOptions`.
+`service.agent.type` returns a role's revision, configured model defaults,
+isolation and the effective background default for `task` in the current Core.
+Host applications may pass that revision as `agentTypeRevision` when calling
+`service.agent.spawn`. Workflows records it with each named-role effect.
 
 ## Verification
 
@@ -803,11 +1202,25 @@ explicit persistence/restore behavior retain their existing scope and formats.
 
 ### Model-facing tool text
 
+An executing model tool may publish live progress through
+`ToolContext.reportProgress?.({ progress, total, message })`. The host
+associates it with the active tool call and sends `tool.progress` to Core
+subscribers. Progress is transient and does not affect the tool's eventual
+result. Callbacks retained beyond completion or cancellation are ignored.
+
 A successful `ToolResult` may include optional `modelText` alongside `data`.
 Callers, UI observers and `tool.result.output` retain the structured data; the
 model receives the explicit text. Empty/absent text uses the existing JSON
 presentation, and failure results retain their actual error. Text is data, not
 authorization or a replacement for verification evidence.
+
+A successful tool result may also supply `images` with one PNG or JPEG for
+model context. The host checks base64, file headers, a 512 KiB byte limit and
+a 2048-pixel limit per side. It attaches accepted images to the corresponding
+model tool message and journals them for replay. Hooks observing
+`tool.result` and independent user-tool calls receive the structured result
+without this model-only field. Adapters that cannot encode image tool results
+send the text with a note.
 
 Built-in `read` uses this view for ordinary UTF-8 source: one JSON metadata block
 contains the returned page's exact edit anchor, line count and truncation status, followed
@@ -816,6 +1229,28 @@ or alter the file. LF/CRLF, tabs and Unicode remain intact. Source with terminal
 control characters keeps the existing JSON-escaped view; binary rejection is
 unchanged. Custom read providers without a string `content` retain their prior
 representation.
+An empty result past the end of a file gives the model the valid offset range.
+The native resolver omits the edit anchor for those offsets.
+The optional `service.file.read` input `format` selects raw UTF-8 text
+(`"text"`), a raster file (`"image"`), or a Jupyter view. Native path-only
+reads also detect PNG and JPEG by signature. An image result includes an
+`image` descriptor and internal `modelImages`. The core tool uses the
+descriptor for observers and validates the image separately for model use.
+`"notebook"` selects cell source.
+`"notebook-outputs"` selects stored textual execution results. Providers supporting these formats
+return `content`, `totalLines`, `truncated`, an optional `nextOffset`, and
+`notebook: { totalCells, offset, returnedCells, snapshotHash }`. The snapshot
+hash is the SHA-256 of the original file bytes. The core tool applies its
+character pagination to this projection and omits text anchors. Without a
+format, ordinary text content retains its existing shape.
+The `"notebook-image"` format takes a cell offset and optional 1-based
+`output` number. The service returns a single selected image's metadata and
+`modelImages` for internal tool consumption.
+`notebook_edit` uses the `edit` permission dimension with the notebook's
+canonical path and runs through `service.file.edit` with the snapshot
+precondition. Its internal `service.file.readText` request supplies
+`maxBytes` for the preimage. An omitted limit retains the existing raw text
+service behavior.
 Native reads page dense content before applying the general presentation bound;
 follow `nextCursor` before `nextOffset` as described in
 [read pagination](agent-features.md). Custom service content is paged by the tool
@@ -852,6 +1287,18 @@ anchor. The exact bounded view is journaled in optional `tool.result.modelText`
 (catalog 0.31) and restored on replay, which applies the same byte bound to
 external records. Older records retain their existing reconstruction. Consumers
 needing structured results should use `output`, rather than parse model prose.
+
+One completed tool batch has a shared 200,000-byte UTF-8 budget for its
+successful results in model context. When the batch exceeds the budget, the
+core replaces the largest presentations first with an incomplete preview or
+omission marker. Each tool call retains its result slot. Use a smaller read or
+query when a preview leaves out evidence needed for an edit.
+
+The journal keeps the structured result and records any batch replacements
+before the next model request. Resume applies those replacements to the same
+batch and carries forward the bounded host observations used by compaction.
+The tool observer still receives its original result and the ordinary tool
+error path applies to denied and failed calls.
 
 ### Approaching the step limit
 

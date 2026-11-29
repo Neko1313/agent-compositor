@@ -121,6 +121,17 @@ describe("TerminalRenderer", () => {
     const deny = new TerminalRenderer(denyBuf.out, async () => "n");
     expect(await deny.askApproval({ tool: "exec", args: {} })).toBe(false);
   });
+
+  it("displays the complete one-time approval document in plain mode", async () => {
+    const { out, get } = buffer();
+    const document = 'root source\n' + 'x'.repeat(12_000) + '\nend of dependency';
+    const r = new TerminalRenderer(out, async question => {
+      expect(question).toBe('Allow? [y=once / n=deny] ');
+      expect(get()).toContain(document);
+      return 'p';
+    });
+    expect(await r.askApproval({ tool: 'workflow', args: {}, document, onceOnly: true })).toBe(false);
+  });
 });
 
 describe("REPL integration (headless streams)", () => {

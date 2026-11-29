@@ -1,6 +1,7 @@
 import { claudeManifest, loadClaudePlugin } from "./claude.js";
 import { readPluginMcp } from "./mcp.js";
 import { contained } from "./paths.js";
+import { readPluginWorkflows } from './workflows.js';
 import * as nodeModule from "node:module";
 import { access, readdir, readFile, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -25,6 +26,12 @@ export interface LoadedPlugin {
   sessionRepository?:import("@agent-compositor/session").SessionRepositoryFactory;
   events?: readonly import("@agent-compositor/events").EventDef[];
   mcpServers?: Record<string, unknown>;
+  privateMcpServers?: Readonly<Record<string, import('./mcp.js').PrivateMcpServer>>;
+  claudeAgentSources?: readonly import('./claude-agents.js').ClaudeAgentSource[];
+  claudeLspServers?: ReadonlyMap<string, import('./claude-lsp.js').ClaudeLspServer>;
+  expandClaudePrompt?: (text: string) => string;
+  workflows?: ReadonlyMap<string, string>;
+  workflowAliases?: ReadonlyMap<string, string>;
   dispose?: () => void | Promise<void>;
   name: string;
   version: string;
@@ -40,10 +47,12 @@ export interface LoadedPlugin {
 export interface PluginTool {
   name: string;
   description: string;
+  mainOnly?: true;
   usage?: {when:string;avoid?:string;examples:{purpose:string;args:Record<string,unknown>}[]};
   loopGuard?:'query';
   parameters: Record<string, unknown>;
   validate?(args:unknown):string|undefined;
+  approvalReview?(args: unknown): { summary: string; document: string };
   describe(args: unknown): unknown;
   execute(ctx: unknown, args: unknown): Promise<unknown>;
 }
@@ -64,6 +73,8 @@ export interface LoadReport {
 }
 
 export interface PluginLoaderOptions {
+  /** Host-owned option values keyed by Claude plugin name. */
+  claudePluginConfig?: Readonly<Record<string, unknown>>;
   /** Application activation policy, evaluated on metadata before import. */
   accept?: (plugin:DiscoveredPlugin)=>boolean;
   /** Exact plugin allowlist, checked before importing executable code. */
@@ -236,11 +247,16 @@ async function importTools(
       throw new Error(`tools[${i}] requires describe() and execute()`);
     if(t.validate!==undefined&&typeof t.validate!=='function')
       throw new Error(`tools[${i}].validate must be a function when provided`);
+    if (t.approvalReview !== undefined && typeof t.approvalReview !== 'function')
+      throw new Error(`tools[${i}].approvalReview must be a function when provided`);
+    if (t.mainOnly !== undefined && t.mainOnly !== true)
+      throw new Error(`tools[${i}].mainOnly must be true when provided`);
   }
   return { tools: tools as PluginTool[], module: mod };
 }
 
 export class PluginLoader {
+  private readonly claudePluginConfig: Readonly<Record<string, unknown>>;
   private readonly accept?: (plugin:DiscoveredPlugin)=>boolean;
   private readonly optsEnabled?: string[];
   private readonly disabled: string[];
@@ -259,6 +275,7 @@ export class PluginLoader {
     private readonly host: HooksHost,
     opts: PluginLoaderOptions = {}
   ) {
+    this.claudePluginConfig = opts.claudePluginConfig ?? {};
     this.disabled = opts.disabled ?? [];
     this.accept = opts.accept;
     this.optsEnabled = opts.enabled;
@@ -429,8 +446,10 @@ export class PluginLoader {
       (await fileExists(join(root, ".claude-plugin/plugin.json"))) &&
       !(await fileExists(join(root, "plugin.json")))
     ) {
-      const adapted = await loadClaudePlugin(root);
-      this.assertMcpNames(manifest.name, adapted.mcpServers);
+      const options = Object.hasOwn(this.claudePluginConfig, manifest.name) ? this.claudePluginConfig[manifest.name] : undefined;
+      const adapted = await loadClaudePlugin(root, { options });
+      const workflowResources = await readPluginWorkflows(root, manifest.workflows, true);
+      this.assertMcpNames(manifest.name, {...adapted.mcpServers, ...adapted.privateMcpServers});
       const tier = manifest.tier ?? "user";
       this.host.registerPlugin(adapted.manifest, adapted.hooks, tier);
       const loaded = {
@@ -441,13 +460,20 @@ export class PluginLoader {
         root,
         hookCount: Object.keys(adapted.hooks).length,
         commands: adapted.manifest.commands,
-        tools: [],
+        tools: adapted.tools,
         mcpServers: adapted.mcpServers,
+        privateMcpServers: adapted.privateMcpServers,
+        claudeAgentSources: adapted.claudeAgentSources,
+        claudeLspServers: adapted.claudeLspServers,
+        expandClaudePrompt: adapted.expandClaudePrompt,
+        ...workflowResources,
       };
       this.loadedByName.set(manifest.name, { ...loaded, manifest });
       return loaded;
     }
     const mcpServers = await readPluginMcp(root, manifest.name, manifest.mcpServers);
+    if (manifest.workflows && manifest.trust !== 'trusted') throw Error('Workflow resources require a trusted plugin.');
+    const workflowResources = manifest.workflows ? await readPluginWorkflows(root, manifest.workflows) : undefined;
     for (const resource of manifest.resources ?? []) await contained(root, resource);
     this.assertMcpNames(manifest.name, mcpServers);
     if (manifest.trust === "render-only" && Object.keys(mcpServers).length)
@@ -459,7 +485,7 @@ export class PluginLoader {
     if (hasTools && manifest.trust === "render-only")
       throw new Error("render-only plugins may not export model-facing tools");
     const entry = await resolveEntry(root, manifest).catch(async (error) => {
-      const dataOnly = Object.keys(mcpServers).length > 0 || await fileExists(join(root, "skills"));
+      const dataOnly = manifest.workflows !== undefined || Object.keys(mcpServers).length > 0 || await fileExists(join(root, "skills"));
       if ((hasTools || dataOnly) && !manifest.main && !manifest.entry) return undefined;
       throw error;
     });
@@ -524,6 +550,7 @@ export class PluginLoader {
       commands: manifest.commands,
       tools,
       mcpServers,
+      ...workflowResources,
     };
     this.loadedByName.set(manifest.name, {
       ...loaded,
@@ -538,7 +565,8 @@ export class PluginLoader {
   private assertMcpNames(owner: string, servers: Record<string, unknown>) {
     for (const plugin of this.loadedByName.values())
       for (const name of Object.keys(servers))
-        if (plugin.name !== owner && Object.hasOwn(plugin.mcpServers ?? {}, name))
+        if (plugin.name !== owner &&
+          (Object.hasOwn(plugin.mcpServers ?? {}, name) || Object.hasOwn(plugin.privateMcpServers ?? {}, name)))
           throw new Error(`MCP server name collision: ${name} from ${owner} and ${plugin.name}; use distinct local server names`);
   }
 }

@@ -5,6 +5,7 @@ agent works. It does not enter the model prompt queue. The line-based interface
 retains its prompt-command handler.
 
 Optional HTTP CONNECT proxy for model streams and network tools, with child-process proxy environment.
+The tools route includes Streamable HTTP and legacy HTTP+SSE MCP connections.
 
 ## Use
 

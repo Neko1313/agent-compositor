@@ -10,6 +10,12 @@ export interface DiskPlugin {
   sessionRepository?:import("@agent-compositor/session").SessionRepositoryFactory;
   events?: readonly import("@agent-compositor/events").EventDef[];
   mcpServers?: Record<string, unknown>;
+  privateMcpServers?: Readonly<Record<string, import('@agent-compositor/loader').PrivateMcpServer>>;
+  claudeAgentSources?: readonly import('@agent-compositor/loader').ClaudeAgentSource[];
+  claudeLspServers?: ReadonlyMap<string, import('@agent-compositor/loader').ClaudeLspServer>;
+  expandClaudePrompt?: (text: string) => string;
+  workflows?: ReadonlyMap<string, string>;
+  workflowAliases?: ReadonlyMap<string, string>;
   dispose?: () => void | Promise<void>;
   manifest: PluginManifest;
   hooks: Record<string, UserHookFn>;
@@ -27,6 +33,7 @@ export async function loadPluginsFromDisk(
   disabled: string[] = [],
   enabled?: string[],
   accept?: (plugin:import('@agent-compositor/loader').DiscoveredPlugin)=>boolean,
+  claudePluginConfig?: Readonly<Record<string, unknown>>,
 ): Promise<LoadResult> {
   const plugins: DiskPlugin[] = [];
   const validation = new Runtime();
@@ -49,11 +56,18 @@ export async function loadPluginsFromDisk(
     disabled,
     enabled,
     accept,
+    claudePluginConfig,
   });
   const report = await loader.loadAll();
   for (const plugin of plugins) {
     const loaded = report.loaded.find((p) => p.name === plugin.manifest.name)!;
     plugin.mcpServers = loaded.mcpServers;
+    plugin.privateMcpServers = loaded.privateMcpServers;
+    plugin.claudeAgentSources = loaded.claudeAgentSources;
+    plugin.claudeLspServers = loaded.claudeLspServers;
+    plugin.expandClaudePrompt = loaded.expandClaudePrompt;
+    plugin.workflows = loaded.workflows;
+    plugin.workflowAliases = loaded.workflowAliases;
     plugin.dispose = loaded.dispose;
     plugin.dir = loaded.root;
     plugin.commands = loaded.commands;

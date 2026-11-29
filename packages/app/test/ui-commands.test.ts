@@ -45,7 +45,7 @@ it('opens bundled usage, tasks, MCP, workflows and proxy panels without stopping
  const before=structuredClone(f.ui.core.getMessages());
  for(const[command,site,evidence]of [
   ['/cost','plugin-cost-usage','input'],['/usage','plugin-cost-usage','input'],['/todos','plugin-todos-tasks','No tasks yet'],
-  ['/mcp','plugin-mcp-connections','MCP connections'],['/workflows','plugin-workflows-runs','Workflow'],['/proxy status','plugin-network-proxy-network','Proxy disabled'],
+  ['/mcp','plugin-mcp-connections','MCP connections'],['/workflows','plugin-workflows-runs','Dynamic workflows'],['/proxy status','plugin-network-proxy-network','Proxy disabled'],
  ]){f.send(command);await expect.poll(()=>f.screens.get(site)??'',{message:command,timeout:3000}).toContain(evidence);expect(f.ui.core.getState()).toBe('running');}
  expect(f.provider.requests).toHaveLength(1);expect(f.ui.core.getMessages()).toEqual(before);f.provider.release();await f.ui.settled();expect(f.provider.requests).toHaveLength(1);
 });

@@ -26,7 +26,7 @@ export interface TelemetrySink {
 
 export interface HooksHostConfig {
   uiControllers?:Partial<Record<import("./controllers.js").UiControllerKind,string>>;
-  session: { id: string; cwd: string };
+  session: { id: string; cwd: string; subagent?: true };
   /** fs confinement root; defaults to session.cwd */
   workspaceRoot?: string;
   resolveWorkspacePath?:(value:string,missing?:boolean)=>Promise<string>;
@@ -60,7 +60,7 @@ export interface HooksHostConfig {
   onPluginRemoved?: (plugin: string) => void;
   /** session agent controls exposed to plugins as $.agent.compact/clear */
   agent?: {
-    compact(reason?: string): Promise<void> | void;
+    compact(reason?: string, focus?: string): Promise<void> | void;
     clear(): Promise<void> | void;
   };
   limits?: {

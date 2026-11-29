@@ -7,6 +7,20 @@
       "files": [
         "packages/app/test/harness.test.ts",
         "packages/app/test/workflow-completion.test.ts",
+        "packages/app/test/workflow-http.test.ts",
+        "packages/app/test/workflow-js-background.test.ts",
+        "packages/app/test/workflow-js-integration.test.ts",
+        "packages/app/test/workflow-js-journal.test.ts",
+        "packages/app/test/workflow-js-runtime.test.ts",
+        "packages/app/test/workflow-js-source-admission.test.ts",
+        "packages/app/test/workflow-launch.test.ts",
+        "packages/app/test/workflow-nested.test.ts",
+        "packages/app/test/workflow-resume.test.ts",
+        "packages/app/test/workflow-saved.test.ts",
+        "packages/app/test/workflow-script-args.test.ts",
+        "packages/app/test/workflow-script.test.ts",
+        "packages/app/test/workflow-ultracode.test.ts",
+        "packages/app/test/workflow-web.test.ts",
         "packages/app/test/wave2.test.ts",
         "packages/app/test/token-efficiency.test.ts"
       ]

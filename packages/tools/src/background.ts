@@ -1,10 +1,10 @@
 import {randomUUID} from 'node:crypto';
-import {spawnCommand,stopProcess} from './execution.js';
+import {spawnCommand,stopProcess,type CommandLauncher} from './execution.js';
 export type ShellStatus={id:string;cwd:string;done:boolean;exitCode:number|null;reason:'running'|'exited'|'cancelled'|'timed-out';startedAt:number;endedAt?:number;durationMs:number};
 type Job={status:ShellStatus;child:Awaited<ReturnType<typeof spawnCommand>>;stdout:Buffer;stderr:Buffer;truncated:boolean;closed:Promise<void>};
 const MAX_OUTPUT=512*1024,MAX_JOBS=128,MAX_RUNNING=16;
 /** Session-owned shells. Completion is an OS close event, never a polling loop. */
-export function backgroundScope(completed?:(status:ShellStatus)=>Promise<void>){
+export function backgroundScope(completed?:(status:ShellStatus)=>Promise<void>,launch:CommandLauncher=spawnCommand){
  const jobs=new Map<string,Job>();let starting=0;
  const status=(job:Job)=>({...job.status,durationMs:(job.status.endedAt??Date.now())-job.status.startedAt});
  const get=(id:string)=>{const job=jobs.get(id);if(!job)throw Error(`no such background shell in this session: ${id}`);return job;};
@@ -15,7 +15,7 @@ export function backgroundScope(completed?:(status:ShellStatus)=>Promise<void>){
    if([...jobs.values()].filter(job=>!job.status.done).length+starting>=MAX_RUNNING)throw Error('At most 16 background shells may run per session');
    signal?.throwIfAborted();starting++;
    let child:Awaited<ReturnType<typeof spawnCommand>>;
-   try{child=await spawnCommand(p.command,p.cwd,p.env);}finally{starting--;}
+   try{child=await launch(p.command,p.cwd,p.env);}finally{starting--;}
    const id='shell-'+randomUUID();let close!:()=>void;
    const job:Job={status:{id,cwd:p.cwd,done:false,exitCode:null,reason:'running',startedAt:Date.now(),durationMs:0},child,stdout:Buffer.alloc(0),stderr:Buffer.alloc(0),truncated:false,closed:new Promise(resolve=>{close=resolve;})};
    jobs.set(id,job);

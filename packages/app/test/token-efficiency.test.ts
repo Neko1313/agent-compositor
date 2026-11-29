@@ -120,7 +120,8 @@ describe('cost-aware harness', () => {
     });
 });
 it('covers every default tool with schema-shaped usage examples', async () => {
-    const app = await buildApp({ cwd: await temp(), pluginDirs, provider: new ScriptedProvider([]) });
+    const cwd = await temp();
+    const app = await buildApp({ cwd, env: { HOME: cwd }, pluginDirs, provider: new ScriptedProvider([]) });
     try {
         const core = app.createCore(async () => false);
         const index = await core.invokeTool('tool_help', {});
@@ -131,8 +132,11 @@ it('covers every default tool with schema-shaped usage examples', async () => {
                 for (const key of schema.required ?? [])
                     expect(value).toHaveProperty(key);
                 for (const [key, v] of Object.entries(value)) {
-                    expect(schema.properties).toHaveProperty(key);
-                    validate(schema.properties[key], v);
+                    const property = schema.properties && Object.hasOwn(schema.properties, key)
+                        ? schema.properties[key] : schema.additionalProperties;
+                    if (property === true) continue;
+                    expect(property, `Schema for property ${key}`).toBeTypeOf('object');
+                    validate(property, v);
                 }
             }
             else if (schema.type === 'array') {

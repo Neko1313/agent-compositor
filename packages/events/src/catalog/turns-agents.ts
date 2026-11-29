@@ -35,7 +35,10 @@ export const turnComplete = defineEvent({
   since: "0.1.0",
   version: 1,
   summary: "A turn ended. May show a line under the answer.",
-  input: z.object({ turnId: z.string(), text: z.string().optional() }),
+  input: z.object({
+    turnId: z.string(), text: z.string().optional(), stopReason: z.string().max(2048).optional(),
+    stopHooksHandled: z.boolean().optional(),
+  }),
   responses: [
     { kind: "next", summary: "proceed", schema: z.unknown() },
     { kind: "text", summary: "append a status line", schema: z.object({ text: z.string() }) },

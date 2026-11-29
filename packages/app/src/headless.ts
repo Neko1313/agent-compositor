@@ -4,9 +4,11 @@ import type { BuiltApp } from './build.js';
 export async function runHeadless(app: BuiltApp, prompt: string, format: 'text' | 'json' | 'stream-json', write: (text: string) => void, schemaFile?: string, signal?: AbortSignal, finalize?: () => Promise<void>): Promise<number> {
   const core = app.createCore(async () => false);
   const usage = { inputTokens: 0, outputTokens: 0 };
-  let error: string | undefined, response = '',commandOwner:string|undefined;
+  let error: string | undefined, response = '',commandOwner:string|undefined,stopReason:string|undefined;
   const unsubscribe = core.subscribe(event => {
     if (format === 'stream-json') write(JSON.stringify(event) + '\n');
+    if (event.kind === 'catalog' && event.event === 'prompt.blocked' && typeof event.input.reason === 'string')
+      error = event.input.reason;
     if(event.kind==='catalog'&&event.event==='command.operation')commandOwner=event.input.phase==='started'?String(event.input.plugin):undefined;
     if(commandOwner&&event.kind==='catalog'&&event.event==='ui.notification'&&event.input.plugin===commandOwner&&typeof event.input.message==='string'){
       const message=(response?'\n':'')+event.input.message;response+=message;
@@ -27,6 +29,7 @@ export async function runHeadless(app: BuiltApp, prompt: string, format: 'text' 
     }
     if (event.kind === 'catalog' && event.event === 'turn.complete' && typeof event.input.text === 'string') {
       response = event.input.text;
+      if(typeof event.input.stopReason==='string')stopReason=event.input.stopReason;
     }
   });
   let shutdown: Promise<void> | undefined;
@@ -44,7 +47,7 @@ export async function runHeadless(app: BuiltApp, prompt: string, format: 'text' 
     await core.start();signal?.throwIfAborted();
     await core.submit(prompt);signal?.throwIfAborted();
     error ??= core.failure ?? (core.getState() === 'interrupted' ? 'Interrupted' : undefined);
-    if (schemaFile && !error) {
+    if (schemaFile && !error && !stopReason) {
       const schema = JSON.parse(await readFile(schemaFile, 'utf8'));
       const ajv = new Ajv({ allErrors: true, strict: true });
       const validate = ajv.compile(schema);
@@ -56,8 +59,9 @@ export async function runHeadless(app: BuiltApp, prompt: string, format: 'text' 
     signal?.removeEventListener('abort', abort);
     unsubscribe();
   }
-  const result = { type: 'result', sessionId: core.sessionId, response, usage, ...(error ? { error } : {}) };
+  const result = { type: 'result', sessionId: core.sessionId, response, usage,
+    ...(stopReason ? {stopReason} : {}), ...(error ? { error } : {}) };
   if (format !== 'text') write(JSON.stringify(result) + '\n');
-  else { write('\n'); if (error) write(`Error: ${error}\n`); }
+  else { write('\n'); if (error) write(`Error: ${error}\n`); else if(stopReason)write(`Stopped: ${stopReason}\n`); }
   return error ? 1 : 0;
 }

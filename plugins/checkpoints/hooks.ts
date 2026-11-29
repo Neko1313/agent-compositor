@@ -27,7 +27,7 @@ async function writeJournal($: any, snaps: Snapshot[]): Promise<void> {
 
 export default {
   "tool.call": async (event: { tool: string; input?: unknown }, $: any) => {
-    if (event.tool !== "write" && event.tool !== "edit") return;
+    if (!["write", "edit", "notebook_edit"].includes(event.tool)) return;
     const p = (event.input ?? {}) as { path?: unknown };
     if (typeof p.path !== "string" || !p.path) return;
     const prev = await $.fs.read(p.path).catch(() => undefined);

@@ -57,7 +57,7 @@ export async function authentication(
   const apply = (name: string) => {
     if (!knownProfile(name)) throw new Error("Unknown provider profile");
     profiles[name].apiKey = credentials[name]?.accessToken ?? original[name];
-    if (router.credentialProfile === name) router.select(router.active);
+    if (router.credentialProfile === name) router.refreshSelection();
   };
   for (const name of Object.keys(profiles))
     if (credentials[name]?.accessToken) apply(name);

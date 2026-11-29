@@ -99,6 +99,33 @@ describe("SkillRegistry", () => {
     expect(index).not.toContain("Run the deploy playbook"); // bodies stay off the index
   });
 
+  it("bounds the prompt index and keeps an omitted skill discoverable by keyword", async () => {
+    for (let index = 0; index < 14; index++) {
+      const name = `runbook-${String(index).padStart(2, '0')}`;
+      await fs.writeFile(path.join(workspaceSkills, `${name}.md`),
+        `---\nname: ${name}\ndescription: ${'verification '.repeat(100)} ${index === 13 ? 'reconciliation' : ''}\n---\nPRIVATE_BODY`);
+    }
+    const reg = registry();
+    const index = await reg.renderIndex(undefined, 256);
+    expect(index.length).toBeLessThanOrEqual(256);
+    expect(index).toContain("Use skills with query");
+    expect(index).not.toContain("runbook-13");
+    expect(index).not.toContain("PRIVATE_BODY");
+    expect((await reg.search("reconciliation")).map(skill => skill.name)).toEqual(["runbook-13"]);
+  });
+
+  it("preserves UTF-8 and CRLF across header reads before loading the exact body", async () => {
+    const prefix = '\uFEFF---\r\nname: split\r\ndescription: ';
+    const description = 'a'.repeat(4095 - Buffer.byteLength(prefix)) + '界 checking';
+    const filename = path.join(workspaceSkills, 'split.md');
+    const body = 'Fixture body ' + 'z'.repeat(90_000);
+    await fs.writeFile(filename, prefix + description + '\r\n---\r\n' + body);
+    const reg = registry();
+    expect((await reg.list()).find(skill => skill.name === 'split')?.description).toBe(description);
+    expect((await reg.load('split')).body).toBe(body);
+    await expect(reg.list(AbortSignal.abort())).rejects.toThrow();
+  });
+
   it("missing directories are not an error", async () => {
     const reg = new SkillRegistry({ sources: [{ name: "ghost", dir: path.join(tmp, "nope") }] });
     expect(await reg.list()).toEqual([]);

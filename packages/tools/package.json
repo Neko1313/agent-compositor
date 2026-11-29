@@ -1,7 +1,7 @@
 {
   "name": "@agent-compositor/tools",
   "version": "0.1.0",
-  "description": "Builtin tools (exec/read/write/edit) riding the $ API: implementations emit service.* events so core operations stay interceptable by plugins. Semantics harvested from the kimi fork + Claude Code.",
+  "description": "Built-in shell and file tools implemented through interceptable Compositor service events.",
   "type": "module",
   "main": "./src/index.ts",
   "exports": {
@@ -11,8 +11,10 @@
     "typecheck": "tsc --noEmit -p tsconfig.json"
   },
   "dependencies": {
+    "@agent-compositor/events": "^0.3.0",
     "@agent-compositor/permissions": "^0.1.0",
     "ignore": "^7.0.14",
+    "jsonc-parser": "^3.3.1",
     "zod": "^4.6.7"
   }
 }

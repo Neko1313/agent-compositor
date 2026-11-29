@@ -1,7 +1,7 @@
 {
   "name": "mcp",
   "version": "1.4.0",
-  "description": "MCP client: expose stdio MCP servers' tools to the model through the mcp_call gateway. Servers come from AGENT_MCP_CONFIG (JSON, Claude-style mcpServers) or <cwd>/.agent-compositor/mcp.json.",
+  "description": "MCP client for stdio, Streamable HTTP and legacy HTTP+SSE through the mcp_call gateway. Servers come from AGENT_MCP_CONFIG or <cwd>/.agent-compositor/mcp.json.",
   "trust": "trusted",
   "capabilities": [
     "tool"
@@ -13,10 +13,16 @@
       "ui": {
         "site": "connections"
       }
+    },
+    {
+      "name": "/mcp-prompt",
+      "description": "Run a selected MCP prompt template",
+      "usage": "/mcp-prompt <server> <prompt> [JSON arguments]"
     }
   ],
   "hookTimeouts": {
-    "ui.press": 300000
+    "ui.press": 300000,
+    "service.agent.run": 600000
   },
   "compositor": {
     "standard": 1,

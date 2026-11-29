@@ -34,7 +34,11 @@ describe('declarative plugin MCP',()=>{
     expect((await loader(skill).loadAll()).failed).toEqual([]);
   });
   it.each([
-    {local:{type:'http',url:'https://example.invalid/mcp'}},
+    {local:{type:'ws',url:'https://example.invalid/mcp'}},
+    {local:{type:'sse',url:'http://example.invalid/mcp'}},
+    {local:{type:'http',url:'http://example.invalid/mcp'}},
+    {local:{type:'http',url:'https://user:password@example.invalid/mcp'}},
+    {local:{type:'http',url:'https://example.invalid/mcp',headers:{'Mcp-Session-Id':'forged'}}},
     {local:{command:'node',args:[42]}},
     {local:{command:'node',env:{TOKEN:42}}},
     {local:{command:'node',timeoutMs:-1}},
@@ -49,6 +53,14 @@ describe('declarative plugin MCP',()=>{
     const root=await fixture('view',{trust:'render-only',mcpServers:{local:{command:'node'}}});
     await writeFile(join(root,'hooks.ts'),"throw Error('MUST_NOT_IMPORT');");
     const report=await loader(root).loadAll();expect(report.failed[0].reason).toContain('render-only');
+  });
+  it('requires host configuration for MCP roots contributed with an installed plugin',async()=>{
+    const root=await fixture('roots',{mcpServers:{remote:{type:'http',url:'https://example.invalid/mcp',roots:[{path:'.'}]}}});
+    await expect(readPluginMcp(root,'owner',{remote:{type:'http',url:'https://example.invalid/mcp',roots:[{path:'.'}]}}))
+      .rejects.toThrow('Configure MCP roots in user or project settings');
+    const report=await loader(root).loadAll();
+    expect(report.loaded).toEqual([]);
+    expect(report.failed[0].reason).toContain('Configure MCP roots in user or project settings');
   });
   it('refuses config path traversal and symlink escapes',async()=>{
     const root=await fixture(),external=await fixture('outside');

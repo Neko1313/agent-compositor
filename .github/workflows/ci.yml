@@ -38,46 +38,22 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm run test:ci
-      - name: Check OpenTUI image frames in a PTY
-        if: matrix.node == '26'
-        run: npm run visual:opentui-ghost
       - name: Prepare the terminal bench browser
         if: matrix.node == '26'
         timeout-minutes: 10
         run: |
           npx playwright install chromium
           node --input-type=module -e 'import {chromium} from "playwright"; const browser=await chromium.launch({headless:true}); try { const page=await browser.newPage(); await page.goto("about:blank"); console.log("Browser ready:",browser.version()); } finally { await browser.close(); }'
-      - name: Check actual OpenTUI settings and session flows
+      - name: Check Ink terminal and workflow tools
         if: matrix.node == '26'
         timeout-minutes: 7
-        run: npm run visual:opentui-app
-      - name: Check OpenTUI Main draft recovery
-        if: matrix.node == '26'
-        timeout-minutes: 7
-        shell: bash
         run: |
-          for scenario in normal review review_mouse conflict conflict_many conflict_mouse kill rapid quit; do
-            VISUAL_DRAFT_SCENARIO="$scenario" VISUAL_OUTPUT="dist/visual-opentui-main-draft/$scenario" npm run visual:opentui-main-draft
-          done
+          npm run visual:check
+          npm run visual:workflows
       - name: Check Ink terminal background selection
         if: matrix.node == '26'
         timeout-minutes: 3
         run: npm run visual:ink-background
-      - name: Check interrupted OpenTUI recovery retry
-        if: matrix.node == '26'
-        timeout-minutes: 3
-        env:
-          VISUAL_OPENTUI_QUEUE: '1'
-          VISUAL_OPENTUI_RECOVERY_INTERRUPT: '1'
-        run: node tools/visual/opentui-recovery-check.mjs
-      - name: Check same-session OpenTUI queue recovery
-        if: matrix.node == '26'
-        timeout-minutes: 3
-        env:
-          VISUAL_OPENTUI_QUEUE: '1'
-          VISUAL_OPENTUI_RECOVERY_CURRENT: '1'
-          VISUAL_OUTPUT: dist/visual-opentui-recovery-current
-        run: node tools/visual/opentui-recovery-check.mjs
       - name: Check same-session Ink queue recovery
         if: matrix.node == '26'
         timeout-minutes: 3
@@ -85,87 +61,6 @@ jobs:
           VISUAL_RECOVERY_CURRENT: '1'
           VISUAL_OUTPUT: dist/visual-ink-recovery-current
         run: node tools/visual/recovery-check.mjs
-      - name: Check mixed recovery order across restart
-        if: matrix.node == '26'
-        timeout-minutes: 3
-        env:
-          VISUAL_OPENTUI_QUEUE: '1'
-          VISUAL_OPENTUI_RECOVERY_ORDER: '1'
-          VISUAL_OUTPUT: dist/visual-opentui-recovery-order
-        run: node tools/visual/opentui-recovery-check.mjs
-      - name: Check OpenTUI recovery after process death
-        if: matrix.node == '26'
-        timeout-minutes: 3
-        env:
-          VISUAL_OPENTUI_QUEUE: '1'
-          VISUAL_OPENTUI_PROCESS_KILL: '1'
-          VISUAL_OUTPUT: dist/visual-opentui-recovery-sigkill
-        run: node tools/visual/opentui-recovery-check.mjs
-      - name: Check mixed input recovery after process death
-        if: matrix.node == '26'
-        timeout-minutes: 3
-        env:
-          VISUAL_OPENTUI_QUEUE: '1'
-          VISUAL_OPENTUI_RECOVERY_ORDER: '1'
-          VISUAL_OPENTUI_PROCESS_KILL: '1'
-          VISUAL_OUTPUT: dist/visual-opentui-recovery-mixed-sigkill
-        run: node tools/visual/opentui-recovery-check.mjs
-      - name: Check actual OpenTUI plugin management and placement
-        if: matrix.node == '26'
-        timeout-minutes: 7
-        run: npm run visual:opentui-managers
-      - name: Check stable OpenTUI window navigation
-        if: matrix.node == '26'
-        timeout-minutes: 7
-        run: npm run visual:opentui-navigation
-      - name: Check independent OpenTUI command cancellation
-        if: matrix.node == '26'
-        timeout-minutes: 7
-        run: npm run visual:opentui-cancellation
-      - name: Check independent OpenTUI human input windows
-        if: matrix.node == '26'
-        timeout-minutes: 7
-        run: npm run visual:opentui-requests
-      - name: Check selected OpenTUI private controllers
-        if: matrix.node == '26'
-        timeout-minutes: 7
-        run: npm run visual:opentui-controllers
-      - name: Check delegated and managed OpenTUI request windows
-        if: matrix.node == '26'
-        timeout-minutes: 7
-        run: npm run visual:opentui-child
-      - name: Check OpenTUI side conversation and draft recovery
-        if: matrix.node == '26'
-        timeout-minutes: 7
-        run: npm run visual:opentui-btw
-      - name: Check OpenTUI system resource charts
-        if: matrix.node == '26'
-        timeout-minutes: 7
-        run: npm run visual:opentui-resources
-      - name: Check selected OpenTUI editor ownership and lifecycle
-        if: matrix.node == '26'
-        timeout-minutes: 7
-        run: npm run visual:opentui-editor
-      - name: Check selected OpenTUI history and placement windows
-        if: matrix.node == '26'
-        timeout-minutes: 7
-        run: npm run visual:opentui-workspace-controllers
-      - name: Check actual Ink to OpenTUI Main-copy migration
-        if: matrix.node == '26'
-        timeout-minutes: 7
-        run: npm run visual:opentui-conversation-copies
-      - name: Check configured OpenTUI portable appearance
-        if: matrix.node == '26'
-        timeout-minutes: 7
-        run: npm run visual:opentui-appearance
-      - name: Check configured OpenTUI public render hooks
-        if: matrix.node == '26'
-        timeout-minutes: 7
-        run: npm run visual:opentui-render
-      - name: Check OpenTUI public wire client
-        if: matrix.node == '26'
-        timeout-minutes: 7
-        run: npm run visual:opentui-wire
       - if: matrix.node == '26'
         run: npm run marketplace:validate
       - if: matrix.node == '26'
@@ -201,32 +96,12 @@ jobs:
             reports/junit.xml
             reports/coverage/coverage.xml
             reports/certification/
-            dist/visual-opentui-ghost/report.json
+            dist/visual-proof/
+            dist/visual-workflows/
             dist/visual-ink-background/report.json
             dist/visual-ink-background/*/screen.png
             dist/visual-ink-background/*/failure.png
-            dist/visual-opentui-app/
-            dist/visual-opentui-main-draft/
-            dist/visual-opentui-recovery/
-            dist/visual-opentui-recovery-current/
             dist/visual-ink-recovery-current/
-            dist/visual-opentui-recovery-order/
-            dist/visual-opentui-recovery-sigkill/
-            dist/visual-opentui-recovery-mixed-sigkill/
-            dist/visual-opentui-managers/
-            dist/visual-opentui-navigation/
-            dist/visual-opentui-cancellation/
-            dist/visual-opentui-requests/
-            dist/visual-opentui-controllers/
-            dist/visual-opentui-child/
-            dist/visual-opentui-btw/
-            dist/visual-opentui-resources/
-            dist/visual-opentui-editor/
-            dist/visual-opentui-workspace-controllers/
-            dist/visual-opentui-conversation-copies/
-            dist/visual-opentui-appearance/
-            dist/visual-opentui-render/
-            dist/visual-opentui-wire/
             dist/evals-ci/
             dist/evals-tools-ci/
           if-no-files-found: warn

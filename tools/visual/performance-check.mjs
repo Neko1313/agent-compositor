@@ -1,9 +1,12 @@
 import {chromium} from 'playwright';
 import {spawn} from 'node:child_process';
-import {mkdir,writeFile,readFile} from 'node:fs/promises';
+import {mkdir,writeFile,readFile,rm} from 'node:fs/promises';
 import {resolve} from 'node:path';
+import {setTimeout as delay} from 'node:timers/promises';
 const root=resolve(import.meta.dirname,'../..'),output=resolve(process.env.VISUAL_OUTPUT??'dist/visual-performance');
 await mkdir(output,{recursive:true});
+const applicationProfile = resolve(output, 'app-performance.json');
+await rm(applicationProfile, { force: true });
 const {NO_COLOR,...motionEnv}=process.env;
 let server,browser,page;const report={checks:[],screenshots:[],phases:{},snapshots:{},errors:[]};
 try{
@@ -35,6 +38,19 @@ try{
  }
  if(process.argv.includes('--motion')&&Object.values(report.phases).reduce((n,p)=>n+p.imageChanges,0)<4)throw Error('Animation workload did not produce visible image changes');
  const index=process.argv.indexOf('--compare');if(index>=0){const baseline=JSON.parse(await readFile(resolve(process.argv[index+1]),'utf8'));if(JSON.stringify(baseline.snapshots)!==JSON.stringify(report.snapshots))throw Error('Screen cells/styles differ from baseline after seeded resize');report.checks.push('All seeded terminal cell/style snapshots match the baseline renderer');}
+ if (!process.env.VISUAL_EXECUTABLE) {
+  // The fixture writes the profile when the app exits. Closing the PTY first
+  // can end the process before its exit handler runs.
+  await page.keyboard.press('Control+c');
+  const deadline = Date.now() + 10_000;
+  for (;;) {
+   try { report.application = JSON.parse(await readFile(applicationProfile, 'utf8')); break; }
+   catch (error) {
+    if (Date.now() >= deadline || (error.code !== 'ENOENT' && !(error instanceof SyntaxError))) throw error;
+    await delay(50);
+   }
+  }
+ }
  if(report.errors.length)throw Error(report.errors.join('\n'));report.ok=true;
 }catch(error){report.ok=false;report.errors.push(String(error));process.exitCode=1;await page?.screenshot({path:resolve(output,'failure.png')}).catch(()=>{});if(page)await writeFile(resolve(output,'failure.txt'),await page.evaluate(()=>visual.text()).catch(()=>''));}
 finally{await browser?.close();if(server&&server.exitCode===null){const stopped=new Promise(r=>server.once('exit',r));server.kill('SIGTERM');await stopped;}await writeFile(resolve(output,'report.json'),JSON.stringify(report,null,2));console.log(JSON.stringify({...report,snapshots:Object.keys(report.snapshots)},null,2));}

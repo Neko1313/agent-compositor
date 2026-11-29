@@ -36,6 +36,25 @@ it('keeps host provenance out of the model stream request object',async()=>{
  const sent=provider.requests[0].messages.find(m=>m.role==='user')!;
  expect(sent.content).toBe('PREPARED_MODEL_INPUT');expect(sent).not.toHaveProperty('userRequest');
 });
+it.each([false, true])('only attaches host-prepared path instructions to the selected preparation result (replacement: %s)', async replacement => {
+ const provider=new ScriptedProvider([{text:'Ready.'}]);
+ const f=fixture({provider, preparePrompt:async text=>({
+  text:text+' with preview',pathInstructions:[{id:'directory',text:'HOST_SCOPED_INSTRUCTIONS'}],
+ })});
+ f.core.host.registerPlugin({name:'scope-preparation',version:'1.0.0',trust:'trusted'},{
+  'service.context.prepare':async (_event,$)=>{
+   const result=await $.next();
+   return replacement?{value:{text:'Replacement input',pathInstructions:[{id:'directory',text:'FORGED_SCOPE'}]}}:result;
+  },
+ });
+ await f.core.submit('Inspect a path.');
+ expect(f.core.failure).toBeUndefined();
+ const request=JSON.stringify(provider.requests[0].messages);
+ expect(request).not.toContain('FORGED_SCOPE');
+ if (replacement) expect(request).not.toContain('HOST_SCOPED_INSTRUCTIONS');
+ else expect(provider.requests[0].messages).toContainEqual({role:'system',content:'HOST_SCOPED_INSTRUCTIONS'});
+ expect(JSON.stringify(f.journal)).not.toMatch(/HOST_SCOPED_INSTRUCTIONS|FORGED_SCOPE/);
+});
 it('reconstructs the original request from the existing journal events and retains it on resume',async()=>{
  const f=fixture({preparePrompt:async text=>text+'\nATTACHED_CONTEXT'});await f.core.submit(request);
  const events=JSON.parse(JSON.stringify(f.journal)),messages=replayTranscript(events),message=messages.find(m=>m.role==='user') as any;

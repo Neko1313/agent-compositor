@@ -443,7 +443,7 @@ user draft. The reference implementation and independent grader are outside that
 workspace. This is a known development task, not a held-out quality benchmark or
 an OS sandbox.
 
-Preparation verifies the executable SHA-256, packaged version and renderer,
+Preparation verifies the SHA-256 and version of the executable that embeds Ink,
 retains the project, and checks both the original passing project command and
 the expected absent-plugin failure. It starts no model gateway or actor and does
 not load a saved profile, credential or budget ledger:

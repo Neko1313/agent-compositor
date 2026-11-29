@@ -1,8 +1,8 @@
 import {execFileSync} from 'node:child_process';
-import {mkdir, readFile, readdir, writeFile} from 'node:fs/promises';
+import {mkdir, readFile, writeFile} from 'node:fs/promises';
 import {dirname, resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {pluginManifests, repository, root} from './structure.mjs';
+import {pluginManifests, repository, root, workspacePackages} from './structure.mjs';
 
 const notice='> Generated from repository sources. Run `npm run docs:gen`; do not edit by hand.\n';
 const cell=value=>String(value??'—').replaceAll('|','\\|').replaceAll('\n',' ');
@@ -14,8 +14,7 @@ export async function generate({check=false}={}) {
   const inventory=`# Plugin reference\n\n${notice}\nAll ${plugins.length} filesystem plugins start inactive. [Install and explicitly enable](../marketplace.md) a package in user or project scope before using it. Plugin versions are independent of the host.\n\n| Plugin | Version | Purpose |\n| --- | --- | --- |\n${plugins.map(p=>`| [${p.name}](../../plugins/${p.directory}/README.md) | ${p.version} | ${cell(p.description)} |`).join('\n')}\n\nEach plugin page links to its own changelog. Bundled source availability does not imply an independently published plugin archive.\n`;
   const roles={app:'Assembles the interactive and headless product.',core:'Active multi-turn agent engine and replaceable execution strategies.',agent:'Historical reference loop and pane demo; not the active product engine.',events:'Versioned event schemas and generated catalog.',runtime:'Onion event dispatcher, ordering, deadlines and fault handling.',hooks:'Public plugin API, guarded services and private UI controllers.',loader:'Manifest validation, module loading and lifecycle.',plugins:'Compatibility facade over the shared loader.',protocol:'Versioned JSONL messages and capability negotiation.','renderer-ink':'Reference terminal renderer consuming protocol frames.',provider:'Model adapters, routing, capabilities and network transport.',config:'Layered configuration, scoped storage and placement settings.',permissions:'Tool policy rules and approval decisions.',session:'Conversation journal, history and replaceable repository routing.',context:'Token budgets and transcript compaction.',tools:'Standard tools, execution and attached-workspace access.',skills:'Progressive skill discovery and loading.',cli:'Line-based compatibility interface.'};
   const packages=[];
-  for(const name of (await readdir(resolve(root,'packages'))).sort()) {
-    const metadata=JSON.parse(await readFile(resolve(root,'packages',name,'package.json'),'utf8'));
+  for(const {directory:name,metadata} of workspacePackages()) {
     packages.push(`| [\`${metadata.name}\`](${repository}/tree/main/packages/${name}) | ${cell(roles[name]??metadata.description)} |`);
   }
   const overview=`# Package map\n\n${notice}\nThe monorepo contains ${packages.length} packages. Public extension contracts live in their exported entry points; internal application modules are implementation details.\n\n| Package | Responsibility |\n| --- | --- |\n${packages.join('\n')}\n\nRead [the architecture guide](../architecture.md), [kernel customization](../core-customization.md), and [UI controller contracts](../ui-controllers.md) before changing composition boundaries.\n`;

@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "agent-compositor event catalog",
-  "version": "0.33.0",
+  "version": "0.34.0",
   "events": {
     "service.agent.batch": {
       "since": "0.18.0",
@@ -116,6 +116,11 @@
           },
           "reason": {
             "type": "string"
+          },
+          "focus": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
           }
         }
       },
@@ -306,6 +311,18 @@
           "context": {},
           "reason": {
             "type": "string"
+          },
+          "trigger": {
+            "type": "string",
+            "enum": [
+              "manual",
+              "auto"
+            ]
+          },
+          "focus": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
           }
         },
         "required": [
@@ -538,6 +555,114 @@
       },
       "responses": {}
     },
+    "service.shell.jobs": {
+      "since": "0.20.0",
+      "version": 1,
+      "summary": "Inspect this session’s host-owned background shells without reading command output. An optional id selects one job.",
+      "namespace": "service",
+      "generator": false,
+      "aliases": [],
+      "frozen": true,
+      "input": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        }
+      },
+      "responses": {
+        "value": {
+          "summary": "Operation result",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "value": {}
+            }
+          }
+        },
+        "deny": {
+          "summary": "Operation refused",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "deny": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "deny"
+            ]
+          }
+        }
+      }
+    },
+    "shell.completed": {
+      "since": "0.20.0",
+      "version": 1,
+      "summary": "A host background shell closed. Metadata only: no command, environment or process output. Emitted once per process after output streams close.",
+      "namespace": "shell",
+      "generator": false,
+      "aliases": [],
+      "frozen": true,
+      "input": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "cwd": {
+            "type": "string"
+          },
+          "done": {
+            "type": "boolean",
+            "const": true
+          },
+          "exitCode": {
+            "type": "number"
+          },
+          "reason": {
+            "type": "string",
+            "enum": [
+              "exited",
+              "cancelled",
+              "timed-out"
+            ]
+          },
+          "startedAt": {
+            "type": "number"
+          },
+          "endedAt": {
+            "type": "number"
+          },
+          "durationMs": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "id",
+          "cwd",
+          "done",
+          "exitCode",
+          "reason",
+          "startedAt",
+          "endedAt",
+          "durationMs"
+        ]
+      },
+      "responses": {
+        "next": {
+          "summary": "Observe completion",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema"
+          }
+        }
+      }
+    },
     "service.agent.enqueue": {
       "since": "0.20.0",
       "version": 1,
@@ -668,85 +793,70 @@
         }
       }
     },
-    "shell.completed": {
-      "since": "0.20.0",
+    "service.agent.scheduledPrompt": {
+      "since": "0.34.0",
       "version": 1,
-      "summary": "A host background shell closed. Metadata only: no command, environment or process output. Emitted once per process after output streams close.",
-      "namespace": "shell",
-      "generator": false,
-      "aliases": [],
-      "frozen": true,
-      "input": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "cwd": {
-            "type": "string"
-          },
-          "done": {
-            "type": "boolean",
-            "const": true
-          },
-          "exitCode": {
-            "type": "number"
-          },
-          "reason": {
-            "type": "string",
-            "enum": [
-              "exited",
-              "cancelled",
-              "timed-out"
-            ]
-          },
-          "startedAt": {
-            "type": "number"
-          },
-          "endedAt": {
-            "type": "number"
-          },
-          "durationMs": {
-            "type": "number"
-          }
-        },
-        "required": [
-          "id",
-          "cwd",
-          "done",
-          "exitCode",
-          "reason",
-          "startedAt",
-          "endedAt",
-          "durationMs"
-        ]
-      },
-      "responses": {
-        "next": {
-          "summary": "Observe completion",
-          "schema": {
-            "$schema": "https://json-schema.org/draft/2020-12/schema"
-          }
-        }
-      }
-    },
-    "service.shell.jobs": {
-      "since": "0.20.0",
-      "version": 1,
-      "summary": "Inspect this session’s host-owned background shells without reading command output. An optional id selects one job.",
+      "summary": "Enqueue or cancel a single pending scheduled prompt for an active trusted plugin. Interactive turns take priority.",
       "namespace": "service",
       "generator": false,
       "aliases": [],
       "frozen": true,
       "input": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string"
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "action": {
+                "type": "string",
+                "const": "enqueue"
+              },
+              "plugin": {
+                "type": "string",
+                "minLength": 1
+              },
+              "id": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              },
+              "text": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4096
+              }
+            },
+            "required": [
+              "action",
+              "plugin",
+              "id",
+              "text"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "action": {
+                "type": "string",
+                "const": "cancel"
+              },
+              "plugin": {
+                "type": "string",
+                "minLength": 1
+              },
+              "id": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              }
+            },
+            "required": [
+              "action",
+              "plugin",
+              "id"
+            ]
           }
-        }
+        ]
       },
       "responses": {
         "value": {
@@ -757,6 +867,333 @@
             "properties": {
               "value": {}
             }
+          }
+        },
+        "deny": {
+          "summary": "Operation refused",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "deny": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "deny"
+            ]
+          }
+        }
+      }
+    },
+    "service.scheduled.tasks": {
+      "since": "0.34.0",
+      "version": 1,
+      "summary": "Create, list or delete session-scoped scheduled agent prompts through the background-jobs plugin.",
+      "namespace": "service",
+      "generator": false,
+      "aliases": [],
+      "frozen": true,
+      "input": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "action": {
+                "type": "string",
+                "const": "list"
+              }
+            },
+            "required": [
+              "action"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "action": {
+                "type": "string",
+                "const": "create"
+              },
+              "cron": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "prompt": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 3800
+              },
+              "recurring": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "action",
+              "cron",
+              "prompt"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "action": {
+                "type": "string",
+                "const": "delete"
+              },
+              "id": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              }
+            },
+            "required": [
+              "action",
+              "id"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "responses": {
+        "value": {
+          "summary": "Operation result",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "value": {}
+            }
+          }
+        },
+        "deny": {
+          "summary": "Operation refused",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "deny": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "deny"
+            ]
+          }
+        }
+      }
+    },
+    "service.monitor.control": {
+      "since": "0.34.0",
+      "version": 1,
+      "summary": "List, inspect or stop monitors owned by the current session. Results contain process metadata.",
+      "namespace": "service",
+      "generator": false,
+      "aliases": [],
+      "frozen": true,
+      "input": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "action": {
+                "type": "string",
+                "const": "list"
+              },
+              "limit": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 64
+              }
+            },
+            "required": [
+              "action"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "status",
+                  "stop"
+                ]
+              },
+              "id": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              }
+            },
+            "required": [
+              "action",
+              "id"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "responses": {
+        "value": {
+          "summary": "Owned monitor metadata",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "value": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string",
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                      },
+                      "plugin": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "name": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 64
+                      },
+                      "description": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 160
+                      },
+                      "status": {
+                        "type": "string",
+                        "enum": [
+                          "starting",
+                          "running",
+                          "stopping",
+                          "stopped",
+                          "exited",
+                          "failed"
+                        ]
+                      },
+                      "startedAt": {
+                        "type": "integer",
+                        "minimum": -9007199254740991,
+                        "maximum": 9007199254740991
+                      },
+                      "endedAt": {
+                        "type": "integer",
+                        "minimum": -9007199254740991,
+                        "maximum": 9007199254740991
+                      },
+                      "exitCode": {
+                        "type": "integer",
+                        "minimum": -9007199254740991,
+                        "maximum": 9007199254740991
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "plugin",
+                      "name",
+                      "description",
+                      "status"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "monitors": {
+                        "maxItems": 64,
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "id": {
+                              "type": "string",
+                              "format": "uuid",
+                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                            },
+                            "plugin": {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            "name": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 64
+                            },
+                            "description": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 160
+                            },
+                            "status": {
+                              "type": "string",
+                              "enum": [
+                                "starting",
+                                "running",
+                                "stopping",
+                                "stopped",
+                                "exited",
+                                "failed"
+                              ]
+                            },
+                            "startedAt": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            },
+                            "endedAt": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            },
+                            "exitCode": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            }
+                          },
+                          "required": [
+                            "id",
+                            "plugin",
+                            "name",
+                            "description",
+                            "status"
+                          ],
+                          "additionalProperties": false
+                        }
+                      },
+                      "total": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "truncated": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "monitors",
+                      "total",
+                      "truncated"
+                    ],
+                    "additionalProperties": false
+                  }
+                ]
+              }
+            },
+            "required": [
+              "value"
+            ]
           }
         },
         "deny": {
@@ -824,6 +1261,29 @@
                 "tier"
               ]
             }
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "startup",
+              "resume",
+              "clear"
+            ]
+          },
+          "model": {
+            "type": "string"
+          },
+          "additionalContext": {
+            "maxItems": 4,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 2048
+            }
+          },
+          "initialUserMessage": {
+            "type": "string",
+            "maxLength": 10000
           }
         },
         "required": [
@@ -840,6 +1300,60 @@
           }
         }
       }
+    },
+    "session.notification": {
+      "since": "0.34.0",
+      "version": 1,
+      "summary": "An advisory host notification. Observers do not decide or delay the operation being reported.",
+      "namespace": "session",
+      "generator": false,
+      "aliases": [],
+      "frozen": true,
+      "input": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "permission_prompt"
+          },
+          "message": {
+            "type": "string",
+            "maxLength": 500
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 100
+          }
+        },
+        "required": [
+          "type",
+          "message"
+        ]
+      },
+      "responses": {}
+    },
+    "session.draft.available": {
+      "since": "0.35.0",
+      "version": 1,
+      "summary": "A clear hook supplied an editable draft for the current session.",
+      "namespace": "session",
+      "generator": false,
+      "aliases": [],
+      "frozen": true,
+      "input": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "sessionId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "sessionId"
+        ]
+      },
+      "responses": {}
     },
     "session.reload": {
       "since": "0.1.0",
@@ -1054,7 +1568,7 @@
     "prompt.submit": {
       "since": "0.1.0",
       "version": 1,
-      "summary": "A prompt is submitted. Rewrite text/context via next(), or drop it.",
+      "summary": "A prompt is submitted. Core turns include their user or agent source. Rewrite text/context via next(), or drop it.",
       "namespace": "prompt",
       "generator": false,
       "aliases": [],
@@ -1066,9 +1580,27 @@
           "text": {
             "type": "string"
           },
+          "source": {
+            "type": "string",
+            "enum": [
+              "user",
+              "agent"
+            ]
+          },
+          "turnId": {
+            "type": "string"
+          },
           "context": {
             "type": "array",
             "items": {}
+          },
+          "additionalContext": {
+            "maxItems": 4,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 2048
+            }
           }
         },
         "required": [
@@ -1083,13 +1615,21 @@
           }
         },
         "text": {
-          "summary": "replace submitted text",
+          "summary": "replace submitted text and optionally keep model-facing hook context",
           "schema": {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "type": "object",
             "properties": {
               "text": {
                 "type": "string"
+              },
+              "additionalContext": {
+                "maxItems": 4,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "maxLength": 2048
+                }
               }
             },
             "required": [
@@ -1111,8 +1651,139 @@
               "drop"
             ]
           }
+        },
+        "block": {
+          "summary": "reject the prompt with a user-facing reason",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "block": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "block"
+            ]
+          }
         }
       }
+    },
+    "prompt.expansion.prepare": {
+      "since": "0.34.0",
+      "version": 1,
+      "summary": "Review a selected slash command or MCP prompt before expanding it. Continue with bounded model context or drop the submission.",
+      "namespace": "prompt",
+      "generator": false,
+      "aliases": [],
+      "frozen": true,
+      "input": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "slash_command",
+              "mcp_prompt"
+            ]
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "args": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "additionalContext": {
+            "maxItems": 4,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 2048
+            }
+          }
+        },
+        "required": [
+          "kind",
+          "name",
+          "args",
+          "source",
+          "text"
+        ]
+      },
+      "responses": {
+        "next": {
+          "summary": "continue with optional model context",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema"
+          }
+        },
+        "drop": {
+          "summary": "stop this submission",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "drop": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "drop"
+            ]
+          }
+        },
+        "block": {
+          "summary": "reject the submission with a user-facing reason",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "block": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "block"
+            ]
+          }
+        }
+      }
+    },
+    "prompt.blocked": {
+      "since": "0.34.0",
+      "version": 1,
+      "summary": "A prompt was rejected before starting a turn. The host surfaces a bounded plain-text reason.",
+      "namespace": "prompt",
+      "generator": false,
+      "aliases": [],
+      "frozen": true,
+      "input": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "turnId": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048
+          }
+        },
+        "required": [
+          "turnId",
+          "reason"
+        ]
+      },
+      "responses": {}
     },
     "prompt.compose": {
       "since": "0.1.0",
@@ -1249,6 +1920,9 @@
           },
           "operationId": {
             "type": "string"
+          },
+          "turnId": {
+            "type": "string"
           }
         },
         "required": [
@@ -1274,6 +1948,9 @@
                 "type": "string"
               },
               "operationId": {
+                "type": "string"
+              },
+              "turnId": {
                 "type": "string"
               }
             },
@@ -1306,6 +1983,93 @@
             "properties": {
               "result": {}
             }
+          }
+        }
+      }
+    },
+    "tool.prepare": {
+      "since": "0.34.0",
+      "version": 1,
+      "summary": "Prepare arguments for a tool dispatch before interception, validation and permission checks.",
+      "namespace": "tool",
+      "generator": false,
+      "aliases": [],
+      "frozen": true,
+      "input": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "tool": {
+            "type": "string"
+          },
+          "input": {},
+          "callId": {
+            "type": "string"
+          },
+          "agentId": {
+            "type": "string"
+          },
+          "operationId": {
+            "type": "string"
+          },
+          "turnId": {
+            "type": "string"
+          },
+          "approvalReason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "tool",
+          "callId"
+        ]
+      },
+      "responses": {
+        "next": {
+          "summary": "pass on with optional replacement arguments and an approval reason",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "tool": {
+                "type": "string"
+              },
+              "input": {},
+              "callId": {
+                "type": "string"
+              },
+              "agentId": {
+                "type": "string"
+              },
+              "operationId": {
+                "type": "string"
+              },
+              "turnId": {
+                "type": "string"
+              },
+              "approvalReason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "tool",
+              "callId"
+            ]
+          }
+        },
+        "deny": {
+          "summary": "refuse the call",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "deny": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "deny"
+            ]
           }
         }
       }
@@ -1383,6 +2147,9 @@
             "type": "string"
           },
           "isReadOnly": {
+            "type": "boolean"
+          },
+          "prepared": {
             "type": "boolean"
           }
         },
@@ -1565,6 +2332,13 @@
           },
           "text": {
             "type": "string"
+          },
+          "stopReason": {
+            "type": "string",
+            "maxLength": 2048
+          },
+          "stopHooksHandled": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -1841,6 +2615,7 @@
           "ok": {
             "type": "boolean"
           },
+          "input": {},
           "output": {},
           "error": {
             "type": "string"
@@ -1849,6 +2624,17 @@
             "type": "boolean"
           },
           "modelText": {
+            "type": "string"
+          },
+          "additionalContext": {
+            "maxItems": 4,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 2048
+            }
+          },
+          "replacementModelText": {
             "type": "string"
           }
         },
@@ -1867,6 +2653,164 @@
         }
       }
     },
+    "tool.batch.result": {
+      "since": "0.35.0",
+      "version": 1,
+      "summary": "Observe a completed model tool batch before the next model request, with calls in model order.",
+      "namespace": "tool",
+      "generator": false,
+      "aliases": [],
+      "frozen": true,
+      "input": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "turnId": {
+            "type": "string"
+          },
+          "calls": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "callId": {
+                  "type": "string"
+                },
+                "tool": {
+                  "type": "string"
+                },
+                "input": {},
+                "output": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "callId",
+                "tool",
+                "input"
+              ]
+            }
+          },
+          "additionalContext": {
+            "maxItems": 4,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 2048
+            }
+          },
+          "stopReason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048
+          }
+        },
+        "required": [
+          "turnId",
+          "calls"
+        ]
+      },
+      "responses": {
+        "next": {
+          "summary": "Pass on calls and optional model context.",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema"
+          }
+        }
+      }
+    },
+    "turn.stop.prepare": {
+      "since": "0.35.0",
+      "version": 1,
+      "summary": "Observe a proposed final answer and optionally request a bounded continuation.",
+      "namespace": "turn",
+      "generator": false,
+      "aliases": [],
+      "frozen": true,
+      "input": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "turnId": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "active": {
+            "type": "boolean"
+          },
+          "blockingReason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048
+          },
+          "additionalContext": {
+            "maxItems": 4,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 2048
+            }
+          }
+        },
+        "required": [
+          "turnId",
+          "active"
+        ]
+      },
+      "responses": {
+        "next": {
+          "summary": "Pass on stop feedback.",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema"
+          }
+        }
+      }
+    },
+    "tool.progress": {
+      "since": "0.34.0",
+      "version": 1,
+      "summary": "Transient progress of an active model tool call, delivered to Core subscribers.",
+      "namespace": "tool",
+      "generator": false,
+      "aliases": [],
+      "frozen": true,
+      "input": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "turnId": {
+            "type": "string"
+          },
+          "callId": {
+            "type": "string"
+          },
+          "tool": {
+            "type": "string"
+          },
+          "progress": {
+            "type": "number",
+            "minimum": 0
+          },
+          "total": {
+            "type": "number",
+            "minimum": 0
+          },
+          "message": {
+            "type": "string",
+            "maxLength": 240
+          }
+        },
+        "required": [
+          "turnId",
+          "callId",
+          "tool",
+          "progress"
+        ]
+      },
+      "responses": {}
+    },
     "turn.failed": {
       "since": "0.5.0",
       "version": 1,
@@ -1884,6 +2828,12 @@
           },
           "error": {
             "type": "string"
+          },
+          "errorCode": {
+            "type": "string"
+          },
+          "lastAssistantMessage": {
+            "type": "string"
           }
         },
         "required": [
@@ -1899,6 +2849,408 @@
           }
         }
       }
+    },
+    "service.plan.task": {
+      "since": "0.35.0",
+      "version": 1,
+      "summary": "Create, retrieve, list, or update a task in the current session plan.",
+      "namespace": "service",
+      "generator": false,
+      "aliases": [],
+      "frozen": true,
+      "input": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "subject": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 512
+              },
+              "description": {
+                "type": "string",
+                "maxLength": 16000
+              },
+              "activeForm": {
+                "type": "string",
+                "maxLength": 512
+              },
+              "metadata": {
+                "type": "object",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "additionalProperties": {
+                  "$ref": "#/$defs/__schema0"
+                }
+              },
+              "action": {
+                "type": "string",
+                "const": "create"
+              }
+            },
+            "required": [
+              "subject",
+              "description",
+              "action"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "taskId": {
+                "type": "string",
+                "maxLength": 16,
+                "pattern": "^[1-9]\\d*$"
+              },
+              "action": {
+                "type": "string",
+                "const": "get"
+              }
+            },
+            "required": [
+              "taskId",
+              "action"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "action": {
+                "type": "string",
+                "const": "list"
+              }
+            },
+            "required": [
+              "action"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "subject": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 512
+              },
+              "description": {
+                "type": "string",
+                "maxLength": 16000
+              },
+              "activeForm": {
+                "type": "string",
+                "maxLength": 512
+              },
+              "metadata": {
+                "type": "object",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "additionalProperties": {
+                  "$ref": "#/$defs/__schema0"
+                }
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "pending",
+                  "in_progress",
+                  "completed",
+                  "deleted"
+                ]
+              },
+              "owner": {
+                "type": "string",
+                "maxLength": 256
+              },
+              "taskId": {
+                "type": "string",
+                "maxLength": 16,
+                "pattern": "^[1-9]\\d*$"
+              },
+              "addBlocks": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "maxLength": 16,
+                  "pattern": "^[1-9]\\d*$"
+                }
+              },
+              "addBlockedBy": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "maxLength": 16,
+                  "pattern": "^[1-9]\\d*$"
+                }
+              },
+              "action": {
+                "type": "string",
+                "const": "update"
+              }
+            },
+            "required": [
+              "taskId",
+              "action"
+            ],
+            "additionalProperties": false
+          }
+        ],
+        "$defs": {
+          "__schema0": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/__schema0"
+                }
+              },
+              {
+                "type": "object",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "additionalProperties": {
+                  "$ref": "#/$defs/__schema0"
+                }
+              }
+            ]
+          }
+        }
+      },
+      "responses": {
+        "deny": {
+          "summary": "Task operation rejected.",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "deny": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "deny"
+            ]
+          }
+        },
+        "value": {
+          "summary": "Result of the requested task operation.",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "value": {}
+            },
+            "required": [
+              "value"
+            ]
+          }
+        }
+      }
+    },
+    "plan.task.create.prepare": {
+      "since": "0.35.0",
+      "version": 1,
+      "summary": "Review a proposed plan task before creation.",
+      "namespace": "plan",
+      "generator": false,
+      "aliases": [],
+      "frozen": true,
+      "input": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "maxLength": 16,
+            "pattern": "^[1-9]\\d*$"
+          },
+          "subject": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 16000
+          },
+          "agentId": {
+            "type": "string"
+          },
+          "agentType": {
+            "type": "string"
+          },
+          "planOwnerId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "subject",
+          "description"
+        ]
+      },
+      "responses": {
+        "next": {
+          "summary": "Continue review.",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema"
+          }
+        },
+        "deny": {
+          "summary": "Veto the task mutation.",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "deny": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "deny"
+            ]
+          }
+        }
+      }
+    },
+    "plan.task.complete.prepare": {
+      "since": "0.35.0",
+      "version": 1,
+      "summary": "Review a plan task before marking it complete.",
+      "namespace": "plan",
+      "generator": false,
+      "aliases": [],
+      "frozen": true,
+      "input": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "maxLength": 16,
+            "pattern": "^[1-9]\\d*$"
+          },
+          "subject": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 16000
+          },
+          "agentId": {
+            "type": "string"
+          },
+          "agentType": {
+            "type": "string"
+          },
+          "planOwnerId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "subject",
+          "description"
+        ]
+      },
+      "responses": {
+        "next": {
+          "summary": "Continue review.",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema"
+          }
+        },
+        "deny": {
+          "summary": "Veto the task mutation.",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "deny": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "deny"
+            ]
+          }
+        }
+      }
+    },
+    "plan.tasks.updated": {
+      "since": "0.35.0",
+      "version": 1,
+      "summary": "A session plan changed after its journal commit. Read the current summary from the owning Core.",
+      "namespace": "plan",
+      "generator": false,
+      "aliases": [],
+      "frozen": true,
+      "input": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "sessionId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "sessionId"
+        ]
+      },
+      "responses": {}
+    },
+    "turn.failure.observe": {
+      "since": "0.35.0",
+      "version": 1,
+      "summary": "Observe a reported turn failure independently of client delivery and subsequent turns. Graceful session close drains pending observers.",
+      "namespace": "turn",
+      "generator": false,
+      "aliases": [],
+      "frozen": true,
+      "input": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "turnId": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "errorCode": {
+            "type": "string"
+          },
+          "lastAssistantMessage": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "turnId",
+          "error"
+        ]
+      },
+      "responses": {}
     },
     "turn.interrupted": {
       "since": "0.5.0",
@@ -1969,7 +3321,7 @@
     "subagent.start": {
       "since": "0.5.0",
       "version": 1,
-      "summary": "A subagent (fresh AgentCore, isolated transcript) started on a prompt.",
+      "summary": "A subagent started on a prompt. Hooks can add bounded context for that worker.",
       "namespace": "subagent",
       "generator": false,
       "aliases": [],
@@ -1988,6 +3340,17 @@
             "type": "integer",
             "minimum": -9007199254740991,
             "maximum": 9007199254740991
+          },
+          "agentType": {
+            "type": "string"
+          },
+          "additionalContext": {
+            "maxItems": 4,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 2048
+            }
           }
         },
         "required": [
@@ -1999,6 +3362,63 @@
       "responses": {
         "next": {
           "summary": "proceed",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema"
+          }
+        }
+      }
+    },
+    "subagent.stop.prepare": {
+      "since": "0.35.0",
+      "version": 1,
+      "summary": "Review a proposed delegated result from the parent session before the worker finishes.",
+      "namespace": "subagent",
+      "generator": false,
+      "aliases": [],
+      "frozen": true,
+      "input": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "turnId": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "active": {
+            "type": "boolean"
+          },
+          "blockingReason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048
+          },
+          "additionalContext": {
+            "maxItems": 4,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 2048
+            }
+          },
+          "agentId": {
+            "type": "string"
+          },
+          "agentType": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "turnId",
+          "active",
+          "agentId",
+          "agentType"
+        ]
+      },
+      "responses": {
+        "next": {
+          "summary": "Pass on worker stop feedback.",
           "schema": {
             "$schema": "https://json-schema.org/draft/2020-12/schema"
           }
@@ -2023,11 +3443,17 @@
           "ok": {
             "type": "boolean"
           },
+          "agentType": {
+            "type": "string"
+          },
           "output": {
             "type": "string"
           },
           "error": {
             "type": "string"
+          },
+          "stopHooksHandled": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -2077,6 +3503,13 @@
           "messages": {
             "type": "array",
             "items": {}
+          },
+          "trigger": {
+            "type": "string",
+            "enum": [
+              "manual",
+              "auto"
+            ]
           }
         },
         "required": [
@@ -2109,6 +3542,13 @@
         "properties": {
           "sessionId": {
             "type": "string"
+          },
+          "trigger": {
+            "type": "string",
+            "enum": [
+              "manual",
+              "auto"
+            ]
           }
         },
         "required": [
@@ -2116,6 +3556,103 @@
         ]
       },
       "responses": {}
+    },
+    "context.compaction.prepare": {
+      "since": "0.34.0",
+      "version": 1,
+      "summary": "Before default compaction, supply bounded summary focus notes or decline the fold.",
+      "namespace": "context",
+      "generator": false,
+      "aliases": [],
+      "frozen": true,
+      "input": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "sessionId": {
+            "type": "string"
+          },
+          "trigger": {
+            "type": "string",
+            "enum": [
+              "manual",
+              "auto"
+            ]
+          },
+          "focus": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          },
+          "notes": {
+            "maxItems": 4,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2048
+            }
+          }
+        },
+        "required": [
+          "sessionId",
+          "trigger"
+        ]
+      },
+      "responses": {
+        "next": {
+          "summary": "continue with optional focus notes",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "sessionId": {
+                "type": "string"
+              },
+              "trigger": {
+                "type": "string",
+                "enum": [
+                  "manual",
+                  "auto"
+                ]
+              },
+              "focus": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4096
+              },
+              "notes": {
+                "maxItems": 4,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 2048
+                }
+              }
+            },
+            "required": [
+              "sessionId",
+              "trigger"
+            ]
+          }
+        },
+        "deny": {
+          "summary": "decline the fold",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "deny": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "deny"
+            ]
+          }
+        }
+      }
     },
     "context.pressure": {
       "since": "0.11.0",
@@ -2204,6 +3741,145 @@
         }
       }
     },
+    "model.switch.prepare": {
+      "since": "0.34.0",
+      "version": 1,
+      "summary": "Review an explicit change of the active model or provider profile before committing it.",
+      "namespace": "model",
+      "generator": false,
+      "aliases": [],
+      "frozen": true,
+      "input": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "fromModel": {
+            "type": "string"
+          },
+          "toModel": {
+            "type": "string"
+          },
+          "requestedModel": {
+            "type": "string"
+          },
+          "fromProfile": {
+            "type": "string"
+          },
+          "toProfile": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "command",
+              "picker"
+            ]
+          },
+          "approvalReason": {
+            "type": "string",
+            "maxLength": 2048
+          }
+        },
+        "required": [
+          "fromModel",
+          "toModel",
+          "requestedModel",
+          "fromProfile",
+          "toProfile",
+          "source"
+        ]
+      },
+      "responses": {
+        "next": {
+          "summary": "continue with optional confirmation request",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema"
+          }
+        },
+        "deny": {
+          "summary": "reject the model selection",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "deny": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "deny"
+            ]
+          }
+        }
+      }
+    },
+    "model.switch.complete": {
+      "since": "0.34.0",
+      "version": 1,
+      "summary": "A model route has changed. Attach bounded context to the next foreground request for this route.",
+      "namespace": "model",
+      "generator": false,
+      "aliases": [],
+      "frozen": true,
+      "input": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "fromModel": {
+            "type": "string"
+          },
+          "toModel": {
+            "type": "string"
+          },
+          "requestedModel": {
+            "type": "string"
+          },
+          "fromProfile": {
+            "type": "string"
+          },
+          "toProfile": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "command",
+              "picker"
+            ]
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "additionalContext": {
+            "maxItems": 4,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 2048
+            }
+          }
+        },
+        "required": [
+          "fromModel",
+          "toModel",
+          "requestedModel",
+          "fromProfile",
+          "toProfile",
+          "source",
+          "revision"
+        ]
+      },
+      "responses": {
+        "next": {
+          "summary": "continue with optional model context",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema"
+          }
+        }
+      }
+    },
     "service.agent.instructions": {
       "since": "0.11.0",
       "version": 1,
@@ -2215,7 +3891,14 @@
       "input": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
-        "properties": {}
+        "properties": {
+          "toolNames": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
       },
       "responses": {
         "value": {
@@ -2234,6 +3917,61 @@
           }
         }
       }
+    },
+    "instructions.loaded": {
+      "since": "0.34.0",
+      "version": 1,
+      "summary": "Observe project instruction sources admitted to the model context.",
+      "namespace": "instructions",
+      "generator": false,
+      "aliases": [],
+      "frozen": true,
+      "input": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1
+          },
+          "memoryType": {
+            "type": "string",
+            "enum": [
+              "User",
+              "Project",
+              "Local",
+              "Managed"
+            ]
+          },
+          "reason": {
+            "type": "string",
+            "enum": [
+              "session_start",
+              "nested_traversal",
+              "path_glob_match",
+              "include"
+            ]
+          },
+          "globs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "triggerPath": {
+            "type": "string"
+          },
+          "parentPath": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "memoryType",
+          "reason"
+        ]
+      },
+      "responses": {}
     },
     "service.agent.finish": {
       "since": "0.11.0",
@@ -4487,6 +6225,688 @@
         }
       }
     },
+    "service.workflow.javascript.run": {
+      "since": "0.19.0",
+      "version": 1,
+      "summary": "Execute an isolated JavaScript workflow with JSON arguments and process-local agent and progress callbacks. The host supplies and authorizes every effect.",
+      "namespace": "service",
+      "generator": false,
+      "aliases": [],
+      "frozen": true,
+      "input": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64000
+          },
+          "args": {},
+          "dependencies": {
+            "maxItems": 8,
+            "type": "array",
+            "items": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "pattern": "^(?!(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$)[a-z0-9][a-z0-9-]{0,63}$"
+                        },
+                        {
+                          "type": "string",
+                          "maxLength": 193,
+                          "pattern": "^(?:@[a-z0-9-][a-z0-9-._]*\\/)?[a-z0-9-][a-z0-9-._]*:[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"
+                        }
+                      ]
+                    },
+                    "scope": {
+                      "type": "string",
+                      "enum": [
+                        "project",
+                        "user",
+                        "plugin"
+                      ]
+                    },
+                    "code": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64000
+                    },
+                    "canonicalName": {
+                      "type": "string",
+                      "maxLength": 193,
+                      "pattern": "^(?:@[a-z0-9-][a-z0-9-._]*\\/)?[a-z0-9-][a-z0-9-._]*:[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "code"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "scriptPath": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 4096
+                    },
+                    "code": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64000
+                    }
+                  },
+                  "required": [
+                    "scriptPath",
+                    "code"
+                  ],
+                  "additionalProperties": false
+                }
+              ]
+            }
+          },
+          "agent": {},
+          "phase": {},
+          "log": {},
+          "progress": {},
+          "budget": {
+            "type": "object",
+            "properties": {
+              "total": {
+                "type": "integer",
+                "minimum": 100,
+                "maximum": 10000000
+              },
+              "spent": {}
+            },
+            "required": [
+              "total",
+              "spent"
+            ]
+          },
+          "maxAgents": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 500
+          },
+          "concurrency": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 8
+          },
+          "timeoutMs": {
+            "type": "integer",
+            "minimum": 100,
+            "maximum": 300000
+          }
+        },
+        "required": [
+          "code",
+          "agent"
+        ]
+      },
+      "responses": {
+        "deny": {
+          "summary": "refuse the call",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "deny": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "deny"
+            ]
+          }
+        },
+        "value": {
+          "summary": "answer without executing",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "value": {}
+            }
+          }
+        }
+      }
+    },
+    "service.workflow.javascript.start": {
+      "since": "0.27.0",
+      "version": 1,
+      "summary": "Admit an approved JavaScript workflow or reviewed revision to the persistent background run registry and return the run ID. service.workflow.run manages its lifecycle.",
+      "namespace": "service",
+      "generator": false,
+      "aliases": [],
+      "frozen": true,
+      "input": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64000
+          },
+          "args": {},
+          "dependencies": {
+            "maxItems": 8,
+            "type": "array",
+            "items": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "pattern": "^(?!(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$)[a-z0-9][a-z0-9-]{0,63}$"
+                        },
+                        {
+                          "type": "string",
+                          "maxLength": 193,
+                          "pattern": "^(?:@[a-z0-9-][a-z0-9-._]*\\/)?[a-z0-9-][a-z0-9-._]*:[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"
+                        }
+                      ]
+                    },
+                    "scope": {
+                      "type": "string",
+                      "enum": [
+                        "project",
+                        "user",
+                        "plugin"
+                      ]
+                    },
+                    "code": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64000
+                    },
+                    "canonicalName": {
+                      "type": "string",
+                      "maxLength": 193,
+                      "pattern": "^(?:@[a-z0-9-][a-z0-9-._]*\\/)?[a-z0-9-][a-z0-9-._]*:[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "code"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "scriptPath": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 4096
+                    },
+                    "code": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64000
+                    }
+                  },
+                  "required": [
+                    "scriptPath",
+                    "code"
+                  ],
+                  "additionalProperties": false
+                }
+              ]
+            }
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 120
+          },
+          "completion": {
+            "type": "string",
+            "enum": [
+              "wake",
+              "notify",
+              "none"
+            ]
+          },
+          "maxTokensTotal": {
+            "type": "integer",
+            "minimum": 100,
+            "maximum": 10000000
+          },
+          "resumeFromRunId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "resumeRevision": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        },
+        "required": [
+          "code"
+        ]
+      },
+      "responses": {
+        "deny": {
+          "summary": "refuse the call",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "deny": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "deny"
+            ]
+          }
+        },
+        "value": {
+          "summary": "answer without executing",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "value": {}
+            }
+          }
+        }
+      }
+    },
+    "service.workflow.javascript.templates": {
+      "since": "0.34.0",
+      "version": 1,
+      "summary": "Discover saved JavaScript workflows by scoped name and bounded descriptive metadata.",
+      "namespace": "service",
+      "generator": false,
+      "aliases": [],
+      "frozen": true,
+      "input": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "scope": {
+            "type": "string",
+            "enum": [
+              "project",
+              "user",
+              "plugin"
+            ]
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50
+          }
+        },
+        "additionalProperties": false
+      },
+      "responses": {
+        "deny": {
+          "summary": "refuse the call",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "deny": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "deny"
+            ]
+          }
+        },
+        "value": {
+          "summary": "A page of template selectors and descriptions",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "value": {
+                "type": "object",
+                "properties": {
+                  "templates": {
+                    "maxItems": 50,
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "name": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "pattern": "^(?!(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$)[a-z0-9][a-z0-9-]{0,63}$"
+                            },
+                            {
+                              "type": "string",
+                              "maxLength": 193,
+                              "pattern": "^(?:@[a-z0-9-][a-z0-9-._]*\\/)?[a-z0-9-][a-z0-9-._]*:[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"
+                            }
+                          ]
+                        },
+                        "scope": {
+                          "type": "string",
+                          "enum": [
+                            "project",
+                            "user",
+                            "plugin"
+                          ]
+                        },
+                        "title": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 120
+                        },
+                        "description": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 300
+                        },
+                        "whenToUse": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 300
+                        }
+                      },
+                      "required": [
+                        "name",
+                        "scope"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "nextOffset": {
+                    "type": "integer",
+                    "exclusiveMinimum": 0,
+                    "maximum": 9007199254740991
+                  }
+                },
+                "required": [
+                  "templates"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "value"
+            ]
+          }
+        }
+      }
+    },
+    "service.workflow.pluginTemplates": {
+      "since": "0.34.0",
+      "version": 1,
+      "summary": "Read the names or data-only workflow source snapshots of active plugin packages for the workflow module.",
+      "namespace": "service",
+      "generator": false,
+      "aliases": [],
+      "frozen": true,
+      "input": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "action": {
+                "type": "string",
+                "const": "list"
+              }
+            },
+            "required": [
+              "action"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "action": {
+                "type": "string",
+                "const": "read"
+              },
+              "name": {
+                "type": "string",
+                "maxLength": 193,
+                "pattern": "^(?:@[a-z0-9-][a-z0-9-._]*\\/)?[a-z0-9-][a-z0-9-._]*:[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"
+              }
+            },
+            "required": [
+              "action",
+              "name"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "action": {
+                "type": "string",
+                "const": "resolve"
+              },
+              "name": {
+                "type": "string",
+                "maxLength": 193,
+                "pattern": "^(?:@[a-z0-9-][a-z0-9-._]*\\/)?[a-z0-9-][a-z0-9-._]*:[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"
+              }
+            },
+            "required": [
+              "action",
+              "name"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "responses": {
+        "deny": {
+          "summary": "refuse the call",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "deny": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "deny"
+            ]
+          }
+        },
+        "value": {
+          "summary": "answer without executing",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "value": {}
+            }
+          }
+        }
+      }
+    },
+    "service.workflow.turnAllowance": {
+      "since": "0.34.0",
+      "version": 1,
+      "summary": "Read the current model turn’s allowance for new background workflows.",
+      "namespace": "service",
+      "generator": false,
+      "aliases": [],
+      "frozen": true,
+      "input": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "turnId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          }
+        },
+        "required": [
+          "turnId"
+        ],
+        "additionalProperties": false
+      },
+      "responses": {
+        "deny": {
+          "summary": "refuse the call",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "deny": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "deny"
+            ]
+          }
+        },
+        "value": {
+          "summary": "Remaining allowance and charge totals, or null outside a budgeted turn",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "value": {
+                "type": "object",
+                "properties": {
+                  "allowance": {
+                    "anyOf": [
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "total": {
+                            "type": "integer",
+                            "minimum": 100,
+                            "maximum": 10000000
+                          },
+                          "remaining": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991
+                          },
+                          "reserved": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991
+                          },
+                          "spent": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991
+                          }
+                        },
+                        "required": [
+                          "total",
+                          "remaining",
+                          "reserved",
+                          "spent"
+                        ],
+                        "additionalProperties": false
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "allowance"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "value"
+            ]
+          }
+        }
+      }
+    },
+    "service.workspace.readSnapshot": {
+      "since": "0.31.0",
+      "version": 1,
+      "summary": "Read a bounded UTF-8 snapshot of a workspace file already allowed by read policy. Returns the snapshot privately to the calling extension.",
+      "namespace": "service",
+      "generator": false,
+      "aliases": [],
+      "frozen": true,
+      "input": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          },
+          "maxBytes": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 262144
+          }
+        },
+        "required": [
+          "path",
+          "maxBytes"
+        ]
+      },
+      "responses": {
+        "deny": {
+          "summary": "refuse the call",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "deny": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "deny"
+            ]
+          }
+        },
+        "value": {
+          "summary": "The verified UTF-8 text",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "value": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "value"
+            ]
+          }
+        }
+      }
+    },
     "service.permission.review": {
       "since": "0.8.0",
       "version": 1,
@@ -5467,10 +7887,99 @@
         }
       }
     },
+    "service.agent.type": {
+      "since": "0.33.0",
+      "version": 1,
+      "summary": "Read the current revision, model defaults, isolation and effective task background default for an enabled subagent type. Instructions and tool policy are private to Core.",
+      "namespace": "service",
+      "generator": false,
+      "aliases": [],
+      "frozen": true,
+      "input": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "agentType": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256,
+            "pattern": "^(?:(?:@[a-z0-9-][a-z0-9-._]*\\/)?[a-z0-9-][a-z0-9-._]*:(?:[a-z0-9_-][a-z0-9_.-]*:)*)?(?!(?:constructor|prototype)$)(?=[a-z0-9-]{1,64}$)[a-z][a-z0-9]*(?:-[a-z0-9]+)*$"
+          }
+        },
+        "required": [
+          "agentType"
+        ]
+      },
+      "responses": {
+        "deny": {
+          "summary": "refuse the call",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "deny": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "deny"
+            ]
+          }
+        },
+        "value": {
+          "summary": "Current name, revision and applicable defaults",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "value": {
+                "type": "object",
+                "properties": {
+                  "agentType": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256,
+                    "pattern": "^(?:(?:@[a-z0-9-][a-z0-9-._]*\\/)?[a-z0-9-][a-z0-9-._]*:(?:[a-z0-9_-][a-z0-9_.-]*:)*)?(?!(?:constructor|prototype)$)(?=[a-z0-9-]{1,64}$)[a-z][a-z0-9]*(?:-[a-z0-9]+)*$"
+                  },
+                  "revision": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  },
+                  "profile": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  },
+                  "reasoningEffort": {
+                    "type": "string",
+                    "pattern": "^[a-z][a-z0-9_-]{0,31}$"
+                  },
+                  "isolation": {
+                    "type": "string",
+                    "const": "worktree"
+                  },
+                  "background": {
+                    "type": "boolean",
+                    "const": true
+                  }
+                },
+                "required": [
+                  "agentType",
+                  "revision"
+                ]
+              }
+            },
+            "required": [
+              "value"
+            ]
+          }
+        }
+      }
+    },
     "service.agent.spawn": {
       "since": "0.5.0",
       "version": 1,
-      "summary": "Spawn a subagent: a fresh AgentCore (shared provider/permissions/plugins, isolated transcript) runs the prompt to completion and returns its final text. Core-resolved.",
+      "summary": "Spawn a subagent with current permissions and plugins, optional named type and revision, request-local reasoning effort and inherited tool restrictions. Host-supported worktree isolation keeps a separate working directory and reports its lease through the optional in-process onWorktree callback. The in-process onProgress callback observes usage and tool metadata, and onActivity observes model steps, tool states and human input states. The optional onTokenBudgetExhausted callback observes a terminal Core token budget failure. Use drainOnAbort for owned attempts that must finish cleanup before cancellation returns. With outputSchema, the result includes validated structuredOutput. Core-resolved.",
       "namespace": "service",
       "generator": false,
       "aliases": [],
@@ -5488,6 +7997,16 @@
           "agentId": {
             "type": "string"
           },
+          "agentType": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256,
+            "pattern": "^(?:(?:@[a-z0-9-][a-z0-9-._]*\\/)?[a-z0-9-][a-z0-9-._]*:(?:[a-z0-9_-][a-z0-9_.-]*:)*)?(?!(?:constructor|prototype)$)(?=[a-z0-9-]{1,64}$)[a-z][a-z0-9]*(?:-[a-z0-9]+)*$"
+          },
+          "agentTypeRevision": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
           "detached": {
             "type": "boolean"
           },
@@ -5503,6 +8022,37 @@
           },
           "profile": {
             "type": "string"
+          },
+          "reasoningEffort": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,31}$"
+          },
+          "disallowedTools": {
+            "maxItems": 64,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            }
+          },
+          "isolation": {
+            "type": "string",
+            "const": "worktree"
+          },
+          "outputSchema": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {}
+          },
+          "onProgress": {},
+          "onActivity": {},
+          "onWorktree": {},
+          "onTokenBudgetExhausted": {},
+          "drainOnAbort": {
+            "type": "boolean"
           },
           "signal": {}
         },
@@ -5537,6 +8087,475 @@
           }
         }
       }
+    },
+    "service.agent.task.start": {
+      "since": "0.33.0",
+      "version": 1,
+      "summary": "Admit a session-owned background task and return its handle without waiting for the worker.",
+      "namespace": "service",
+      "generator": false,
+      "aliases": [],
+      "frozen": true,
+      "input": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "prompt": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32000
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 120
+          },
+          "systemPrompt": {
+            "type": "string",
+            "maxLength": 16000
+          },
+          "agentType": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256,
+            "pattern": "^(?:(?:@[a-z0-9-][a-z0-9-._]*\\/)?[a-z0-9-][a-z0-9-._]*:(?:[a-z0-9_-][a-z0-9_.-]*:)*)?(?!(?:constructor|prototype)$)(?=[a-z0-9-]{1,64}$)[a-z][a-z0-9]*(?:-[a-z0-9]+)*$"
+          },
+          "agentTypeRevision": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "isolation": {
+            "type": "string",
+            "const": "worktree"
+          }
+        },
+        "required": [
+          "prompt"
+        ],
+        "additionalProperties": false
+      },
+      "responses": {
+        "deny": {
+          "summary": "Task unavailable or rejected by policy",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "deny": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "deny"
+            ]
+          }
+        },
+        "value": {
+          "summary": "Handle for the admitted task",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "value": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  },
+                  "planOwnerId": {
+                    "type": "string",
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  },
+                  "label": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 120
+                  },
+                  "status": {
+                    "type": "string",
+                    "enum": [
+                      "running",
+                      "stopping",
+                      "completed",
+                      "failed",
+                      "stopped"
+                    ]
+                  }
+                },
+                "required": [
+                  "id",
+                  "label",
+                  "status"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "value"
+            ]
+          }
+        }
+      }
+    },
+    "service.agent.task.control": {
+      "since": "0.33.0",
+      "version": 1,
+      "summary": "List background tasks owned by this session, retrieve one result, or stop one task and drain its work.",
+      "namespace": "service",
+      "generator": false,
+      "aliases": [],
+      "frozen": true,
+      "input": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "action": {
+                "type": "string",
+                "const": "list"
+              }
+            },
+            "required": [
+              "action"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "action": {
+                "type": "string",
+                "const": "status"
+              },
+              "id": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              }
+            },
+            "required": [
+              "action",
+              "id"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "action": {
+                "type": "string",
+                "const": "stop"
+              },
+              "id": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              }
+            },
+            "required": [
+              "action",
+              "id"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "responses": {
+        "deny": {
+          "summary": "Task or action unavailable",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "deny": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "deny"
+            ]
+          }
+        },
+        "value": {
+          "summary": "Task summaries, or the selected task and its settled result",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "value": {
+                "anyOf": [
+                  {
+                    "maxItems": 36,
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "format": "uuid",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                        },
+                        "planOwnerId": {
+                          "type": "string",
+                          "format": "uuid",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                        },
+                        "label": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 120
+                        },
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "running",
+                            "stopping",
+                            "completed",
+                            "failed",
+                            "stopped"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "label",
+                        "status"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string",
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                      },
+                      "planOwnerId": {
+                        "type": "string",
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                      },
+                      "label": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 120
+                      },
+                      "status": {
+                        "type": "string",
+                        "enum": [
+                          "running",
+                          "stopping",
+                          "completed",
+                          "failed",
+                          "stopped"
+                        ]
+                      },
+                      "output": {
+                        "type": "string",
+                        "maxLength": 4000
+                      },
+                      "error": {
+                        "type": "string",
+                        "maxLength": 240
+                      },
+                      "tokens": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "worktree": {
+                        "type": "object",
+                        "properties": {
+                          "cwd": {
+                            "type": "string",
+                            "maxLength": 4096,
+                            "pattern": "^(?:\\/|[A-Za-z]:[\\\\/]|\\\\\\\\)"
+                          },
+                          "branch": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 255
+                          },
+                          "status": {
+                            "type": "string",
+                            "const": "retained"
+                          }
+                        },
+                        "required": [
+                          "cwd",
+                          "branch",
+                          "status"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "label",
+                      "status"
+                    ],
+                    "additionalProperties": false
+                  }
+                ]
+              }
+            },
+            "required": [
+              "value"
+            ]
+          }
+        }
+      }
+    },
+    "service.agent.task.continue": {
+      "since": "0.34.0",
+      "version": 1,
+      "summary": "Admit a new background task from an available checkpoint in this session.",
+      "namespace": "service",
+      "generator": false,
+      "aliases": [],
+      "frozen": true,
+      "input": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "prompt": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32000
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 120
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          }
+        },
+        "required": [
+          "prompt",
+          "id"
+        ],
+        "additionalProperties": false
+      },
+      "responses": {
+        "deny": {
+          "summary": "Task context unavailable or launch rejected by policy",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "deny": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "deny"
+            ]
+          }
+        },
+        "value": {
+          "summary": "Handle for the newly admitted task",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "value": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  },
+                  "planOwnerId": {
+                    "type": "string",
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  },
+                  "label": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 120
+                  },
+                  "status": {
+                    "type": "string",
+                    "enum": [
+                      "running",
+                      "stopping",
+                      "completed",
+                      "failed",
+                      "stopped"
+                    ]
+                  }
+                },
+                "required": [
+                  "id",
+                  "label",
+                  "status"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "value"
+            ]
+          }
+        }
+      }
+    },
+    "task.updated": {
+      "since": "0.33.0",
+      "version": 1,
+      "summary": "Session-local background task metadata changed. Retrieve any worker output through the separately scoped status operation.",
+      "namespace": "task",
+      "generator": false,
+      "aliases": [],
+      "frozen": true,
+      "input": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "planOwnerId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "running",
+              "stopping",
+              "completed",
+              "failed",
+              "stopped"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "status"
+        ],
+        "additionalProperties": false
+      },
+      "responses": {}
     },
     "service.agent.open": {
       "since": "0.26.0",
@@ -5597,7 +8616,7 @@
     "service.workflow.run": {
       "since": "0.11.0",
       "version": 1,
-      "summary": "Replaceable persistent workflow lifecycle: start, inspect, pause, resume, retry or stop. Host permissions remain in each worker.",
+      "summary": "Replaceable persistent workflow lifecycle. A start can reuse compatible stages from an earlier run. Host permissions remain in each worker.",
       "namespace": "service",
       "generator": false,
       "aliases": [],
@@ -5626,6 +8645,11 @@
           },
           "title": {
             "type": "string"
+          },
+          "resumeFromRunId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
           },
           "completion": {
             "type": "string",
@@ -5673,6 +8697,48 @@
         "required": [
           "action"
         ]
+      },
+      "responses": {
+        "deny": {
+          "summary": "refuse the call",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "deny": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "deny"
+            ]
+          }
+        },
+        "value": {
+          "summary": "answer without executing",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "value": {}
+            }
+          }
+        }
+      }
+    },
+    "service.workflow.web": {
+      "since": "0.34.0",
+      "version": 1,
+      "summary": "Bind process-local HTTP and AG-UI routes to the active workflow plugin and a host-owned access policy.",
+      "namespace": "service",
+      "generator": false,
+      "aliases": [],
+      "frozen": true,
+      "input": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
       },
       "responses": {
         "deny": {
@@ -5791,6 +8857,21 @@
             "type": "integer",
             "exclusiveMinimum": 0,
             "maximum": 9007199254740991
+          },
+          "format": {
+            "type": "string",
+            "enum": [
+              "text",
+              "image",
+              "notebook",
+              "notebook-outputs",
+              "notebook-image"
+            ]
+          },
+          "output": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 9007199254740991
           }
         },
         "required": [
@@ -5839,6 +8920,11 @@
         "properties": {
           "path": {
             "type": "string"
+          },
+          "maxBytes": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2097152
           }
         },
         "required": [

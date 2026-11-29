@@ -1,7 +1,7 @@
 import * as http from "node:http";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { CompletionRequest } from "@agent-compositor/core";
-import { OpenAICompatProvider, readSse } from "../src/index.js";
+import { OpenAICompatProvider, ProviderRouter, readSse } from "../src/index.js";
 
 let server: http.Server;
 let baseUrl: string;
@@ -52,6 +52,23 @@ describe("OpenAICompatProvider", () => {
     gotBody = undefined;
   });
 
+  it.each([
+    [529, undefined, "overloaded"],
+    [429, "overloaded_error", "overloaded"],
+    [429, "billing_error", "billing_error"],
+    [429, "rate_limit_exceeded", "rate_limit"],
+    [404, "model_not_found", "model_not_found"],
+  ])("preserves terminal failure categories for HTTP %s and wire code %s", async (status, code, errorCode) => {
+    await serve((_req, res) => {
+      res.writeHead(status, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: { code, message: "Provider rejected this request." } }));
+    });
+    const provider = new OpenAICompatProvider({ baseUrl, apiKey: "", model: "demo" });
+    const events = await collect(provider.complete(request()));
+    expect(events).toEqual([{ type: "finish", reason: "error", errorCode,
+      error: expect.stringContaining("Provider rejected this request.") }]);
+  });
+
   it("streams text deltas and finishes with stop", async () => {
     await serve((req, res) => {
       gotAuth = req.headers.authorization;
@@ -78,6 +95,46 @@ describe("OpenAICompatProvider", () => {
     ]);
     expect(gotAuth).toBe("Bearer sk-test");
     expect(gotBody).toMatchObject({ model: "demo", stream: true });
+  });
+
+  it("isolates reasoning effort across concurrent requests and explicitly selected profiles", async () => {
+    const captured = new Map<string, { model: string; reasoning_effort?: string }>();
+    await serve((req, res) => {
+      let raw = "";
+      req.on("data", chunk => { raw += chunk; });
+      req.on("end", () => {
+        const body = JSON.parse(raw);
+        captured.set(body.messages[0].content, body);
+        sse(res, [{ choices: [{ delta: {}, finish_reason: "stop" }] }]);
+      });
+    });
+    const profiles = {
+      default: Object.freeze({ baseUrl, apiKey: "", model: "main", reasoningEffort: "medium" }),
+      review: Object.freeze({ baseUrl, apiKey: "", model: "review", reasoningEffort: "low" }),
+      unset: Object.freeze({ baseUrl, apiKey: "", model: "unset" }),
+    };
+    const router = new ProviderRouter(profiles);
+    const requests = [
+      { text: "main override", reasoningEffort: "gateway_custom" },
+      { text: "main fallback" },
+      { text: "review override", profile: "review", reasoningEffort: "none" },
+      { text: "review fallback", profile: "review" },
+      { text: "unset profile", profile: "unset" },
+      { text: "unset override", profile: "unset", reasoningEffort: "high" },
+    ];
+    const completions = await Promise.all(requests.map(({ text, profile, reasoningEffort }) =>
+      collect(router.complete({ ...request(), messages: [{ role: "user", content: text }], profile, reasoningEffort }))));
+
+    for (const events of completions) expect(events).toEqual([{ type: "finish", reason: "stop" }]);
+    expect(captured.get("main override")).toMatchObject({ model: "main", reasoning_effort: "gateway_custom" });
+    expect(captured.get("main fallback")).toMatchObject({ model: "main", reasoning_effort: "medium" });
+    expect(captured.get("review override")).toMatchObject({ model: "review", reasoning_effort: "none" });
+    expect(captured.get("review fallback")).toMatchObject({ model: "review", reasoning_effort: "low" });
+    expect(captured.get("unset profile")).toMatchObject({ model: "unset" });
+    expect(captured.get("unset profile")).not.toHaveProperty("reasoning_effort");
+    expect(captured.get("unset override")).toMatchObject({ model: "unset", reasoning_effort: "high" });
+    expect(router.reasoningEffort).toBe("medium");
+    expect(router.credentialProfile).toBe("default");
   });
 
   it("reassembles tool_calls split across chunks (by index)", async () => {

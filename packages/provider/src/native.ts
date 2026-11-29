@@ -6,6 +6,7 @@ import type {
 } from "@agent-compositor/core";
 import { readSse } from "./openai-compat.js";
 import { postJson, type TransportConfig } from "./transport.js";
+import { httpFailureDetails, providerFailure } from "./failure.js";
 export interface NativeConfig extends TransportConfig {
   type: "anthropic" | "gemini" | "openai-responses";
   baseUrl?: string;
@@ -48,6 +49,7 @@ export class NativeProvider implements ModelProvider {
   async *complete(request: CompletionRequest): AsyncIterable<ProviderEvent> {
     const c = this.config,
       model = request.model ?? c.model;
+    const effort = request.reasoningEffort ?? c.reasoningEffort;
     const signal = AbortSignal.any([
       request.signal,
       AbortSignal.timeout(c.timeoutMs ?? 120000),
@@ -73,7 +75,9 @@ export class NativeProvider implements ModelProvider {
                   {
                     type: "tool_result",
                     tool_use_id: m.toolCallId,
-                    content: m.content,
+                    content: m.images?.length
+                      ? [{ type: "text", text: m.content }, ...imageParts(m, c.type)]
+                      : m.content,
                   },
                 ]
               : [
@@ -110,9 +114,7 @@ export class NativeProvider implements ModelProvider {
           input_schema: t.parameters,
           ...(caching && i === request.tools.length - 1 ? {cache_control:{type:"ephemeral"}} : {}),
         })),
-        ...(c.reasoningEffort
-          ? { output_config: { effort: c.reasoningEffort } }
-          : {}),
+        ...(effort ? { output_config: { effort } } : {}),
       };
     } else if (c.type === "gemini") {
       url = `${(
@@ -143,7 +145,7 @@ export class NativeProvider implements ModelProvider {
                       functionResponse: {
                         name: m.name,
                         id: m.toolCallId,
-                        response: { result: m.content },
+                        response: { result: m.images?.length ? m.content + '\nThis adapter returned the text description only.' : m.content },
                       },
                     },
                   ]
@@ -170,9 +172,7 @@ export class NativeProvider implements ModelProvider {
         ...(request.toolChoice === 'none' ? {toolConfig: {functionCallingConfig: {mode: 'NONE'}}} : {}),
         generationConfig: {
           maxOutputTokens: request.maxOutputTokens ?? c.maxOutputTokens ?? 8192,
-          ...(c.reasoningEffort
-            ? { thinkingConfig: { thinkingLevel: c.reasoningEffort.toUpperCase() } }
-            : {}),
+          ...(effort ? { thinkingConfig: { thinkingLevel: effort.toUpperCase() } } : {}),
         },
       };
     } else {
@@ -192,16 +192,16 @@ export class NativeProvider implements ModelProvider {
         ...(c.promptCacheKey && c.promptCaching !== false ? {prompt_cache_key:c.promptCacheKey} : {}),
         include: ["reasoning.encrypted_content"],
         max_output_tokens: request.maxOutputTokens ?? c.maxOutputTokens ?? 8192,
-        ...(c.reasoningEffort
-          ? { reasoning: { effort: c.reasoningEffort } }
-          : {}),
+        ...(effort ? { reasoning: { effort } } : {}),
         input: request.messages.flatMap((m,index) =>
           m.role === "tool"
             ? [
                 {
                   type: "function_call_output",
                   call_id: m.toolCallId,
-                  output: m.content,
+                  output: m.images?.length
+                    ? [{ type: "input_text", text: m.content }, ...imageParts(m, c.type)]
+                    : m.content,
                 },
               ]
             : [
@@ -244,10 +244,17 @@ export class NativeProvider implements ModelProvider {
     }
     try {
       const response = await postJson(url, body, headers, signal, c);
-      if (!response.ok)
-        throw new Error(
-          `HTTP ${response.status}: ${(await response.text()).slice(0, 1000)}`
-        );
+      if (!response.ok) {
+        const body = await response.text();
+        if (!request.signal.aborted) {
+          yield providerFailure(
+            `Error: HTTP ${response.status}: ${body.slice(0, 1000)}`,
+            httpFailureDetails(body),
+            response.status,
+          );
+        }
+        return;
+      }
       if (!response.body) throw new Error("Empty model response");
       let cacheWrite = 0, uncachedInput = 0;
       let input = 0,
@@ -263,10 +270,15 @@ export class NativeProvider implements ModelProvider {
       let completed = false,
         reportedUsage = false;
       for await (const e of readSse<any>(response.body, signal)) {
-        if (e.error || e.type === "error")
-          throw new Error(
-            e.error?.message ?? e.message ?? "Provider stream error"
-          );
+        if (e.error || e.type === "error") {
+          if (!request.signal.aborted) {
+            yield providerFailure(
+              String(new Error(e.error?.message ?? e.message ?? "Provider stream error")),
+              e.error ?? e,
+            );
+          }
+          return;
+        }
         if (c.type === "anthropic") {
           if (e.type === "message_start") {
             reportedUsage = !!e.message.usage;
@@ -388,8 +400,15 @@ export class NativeProvider implements ModelProvider {
             cacheWrite=e.response.usage?.input_tokens_details?.cache_write_tokens??0;
             if (e.type === "response.incomplete") finish = "length";
           }
-          if (e.type === "response.failed")
-            throw new Error(e.response?.error?.message ?? "Response failed");
+          if (e.type === "response.failed") {
+            if (!request.signal.aborted) {
+              yield providerFailure(
+                String(new Error(e.response?.error?.message ?? "Response failed")),
+                e.response?.error,
+              );
+            }
+            return;
+          }
         }
       }
       if (reasoning.length) yield { type: "metadata", data: { reasoning } };

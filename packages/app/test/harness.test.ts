@@ -209,6 +209,45 @@ describe('agent behavior and completion', () => {
             await app.close();
         }
     });
+    it('scopes named guidance and the skill index to the parent and worker tool declarations', async () => {
+        const cwd = await temp();
+        await mkdir(join(cwd, '.agent-compositor', 'skills', 'review'), { recursive: true });
+        await writeFile(join(cwd, '.agent-compositor', 'skills', 'review', 'SKILL.md'),
+            '---\nname: review\ndescription: Review fixture source\n---\nInspect the fixture.');
+        await writeFile(join(cwd, 'agent-compositor.json'), JSON.stringify({
+            agent: {
+                instructionsPreset: 'coding',
+                tools: ['read', 'edit', 'exec', 'task', 'task_control', 'skills'],
+                subagents: { review: { instructions: 'Review the code.', allowedTools: ['read'] } },
+            },
+            permissions: { rules: [{ tool: 'task', decision: 'allow' }] },
+        }));
+        const provider = new ScriptedProvider([
+            { toolCalls: [{ name: 'task', args: { prompt: 'Review the source.', agentType: 'review' } }] },
+            { text: 'Review complete.' },
+            { text: 'The review is complete.' },
+        ]);
+        const app = await buildApp({ cwd, env: { HOME: cwd }, provider });
+        try {
+            const core = app.createCore(async () => false);
+            await core.submit('Delegate a review.');
+            expect(core.failure).toBeUndefined();
+            expect(provider.requests).toHaveLength(3);
+            const [parent, worker, resumed] = provider.requests;
+            const parentPrompt = parent.messages[0].content;
+            expect(parentPrompt).toContain('Use task_control');
+            expect(parentPrompt).toContain('Use exec');
+            expect(parentPrompt).toContain('Review fixture source');
+            expect(parentPrompt).not.toMatch(/workflow_run|ask_questions|code_query|tool_help|web_search/);
+            expect(worker.tools.map(tool => tool.name)).toEqual(['read']);
+            expect(worker.messages[0].content).toContain('Use read for targeted file evidence.');
+            expect(worker.messages[0].content).toContain('Review the code.');
+            expect(worker.messages[0].content).not.toMatch(/editRef|Use exec|task_control|Delegate self-contained|Available skills|Review fixture source/);
+            expect(resumed.messages[0].content).toBe(parentPrompt);
+        } finally {
+            await app.close();
+        }
+    });
     it('injects replaceable behavior and keeps working when a plan is unfinished', async () => {
         const cwd = await temp();
         const provider = new ScriptedProvider([{ toolCalls: [{ name: 'task_plan', args: { goal: 'Investigate', tasks: [{ id: 'a', title: 'Inspect', status: 'pending' }] } }] }, { text: 'finished too early' }, { toolCalls: [{ name: 'task_plan', args: { goal: 'Investigate', tasks: [{ id: 'a', title: 'Inspect', status: 'completed', evidence: 'inspected' }] } }] }, { text: 'done' }]);

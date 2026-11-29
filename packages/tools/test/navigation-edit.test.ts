@@ -34,7 +34,29 @@ describe('bounded default read pages',()=>{
         await writeFile(join(cwd,'exact.txt'),text.split('\n').slice(0,200).join('\n'));
         const exact=await readTool.execute(ctx,{path:'exact.txt'});expect(exact).toMatchObject({ok:true,data:{totalLines:200,truncated:false}});
         if(exact.ok)expect(exact.data).not.toHaveProperty('nextOffset');
-        expect(await readTool.execute(ctx,{path:'large.txt',offset:999})).toMatchObject({ok:true,data:{content:'',truncated:false}});
+        const pastEnd = await readTool.execute(ctx, { path: 'large.txt', offset: 999 });
+        expect(pastEnd).toEqual({
+            ok: true, data: { content: '', totalLines: 450, truncated: false },
+            modelText: expect.stringContaining('Retry with an offset from 1 to 450.'),
+        });
+        await writeFile(join(cwd, 'newline.txt'), 'text\n');
+        expect(await readTool.execute(ctx, { path: 'newline.txt', offset: 2 })).toMatchObject({
+            ok: true, data: { content: '', totalLines: 2, edit: { range: { start: 5, end: 5 } } },
+        });
+    });
+    it('accepts a regular file at the native byte limit and rejects a larger file or a directory', async () => {
+        const cwd = await temp(), ctx = context(cwd);
+        await writeFile(join(cwd, 'exact.txt'), 'x'.repeat(2 * 1024 * 1024));
+        await writeFile(join(cwd, 'large.txt'), 'x'.repeat(2 * 1024 * 1024 + 1));
+        expect(await readTool.execute(ctx, { path: 'exact.txt', maxChars: 1 })).toMatchObject({
+            ok: true, data: { content: 'x', totalLines: 1, nextCursor: expect.any(String) },
+        });
+        expect(await readTool.execute(ctx, { path: 'large.txt' })).toMatchObject({
+            ok: false, error: expect.stringContaining('file exceeds 2 MiB'),
+        });
+        expect(await readTool.execute(ctx, { path: '.' })).toMatchObject({
+            ok: false, error: expect.stringContaining('EISDIR'),
+        });
     });
 });
 describe('guarded exact editing', () => {

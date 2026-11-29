@@ -22,7 +22,12 @@ export interface CompactionResult {
   tokensAfter: number;
 }
 
-export type Summarizer = (messages: MessageLike[], ctx: { signal: AbortSignal; userRequest?: string }) => Promise<string>;
+export interface CompactionGuidance {
+  focus?: string;
+  notes?: readonly string[];
+}
+
+export type Summarizer = (messages: MessageLike[], ctx: { signal: AbortSignal; userRequest?: string; guidance?: CompactionGuidance }) => Promise<string>;
 
 export interface CompactionOptions {
   /** always keep the system prompt plus this many trailing messages verbatim */
@@ -34,6 +39,7 @@ export interface CompactionOptions {
   /** if the summarizer fails, fall back to a truncation marker instead of dying */
   fallbackSummary?: string;
   signal?: AbortSignal;
+  guidance?: CompactionGuidance;
 }
 
 /**
@@ -84,7 +90,10 @@ export async function compactTranscript(
   let summary: string;
   try {
     const request=lastUser>=0?messages[lastUser]:undefined;
-    summary = await summarize(middle, { signal, ...(request?{userRequest:typeof request.userRequest==='string'?request.userRequest:request.content}:{}) });
+    summary = await summarize(middle, { signal,
+      ...(request ? {userRequest: typeof request.userRequest === 'string' ? request.userRequest : request.content} : {}),
+      ...(opts.guidance ? {guidance: opts.guidance} : {}),
+    });
     signal.throwIfAborted();
     if (!summary?.trim()) throw Error("Empty summary");
   } catch (error) {

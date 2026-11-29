@@ -1,10 +1,36 @@
 import { describe, expect, it } from "vitest";
 import type { WireMessage } from "@agent-compositor/protocol";
 import { RendererState } from "../src/state.js";
+import { RendererStore } from '../src/run.js';
 
 const declare = (id: string, kind: "pane" | "status-bar" = "pane"): WireMessage => ({
   type: "declare",
   surfaces: [{ id, kind }],
+});
+
+it('notifies Ink once with the updated layout, focus and all surfaces in a batch', () => {
+  const store = new RendererStore();
+  const seen: unknown[] = [];
+  store.subscribe(() => seen.push({
+    focused: store.state.focused,
+    width: store.state.layout?.width,
+    conversation: store.state.grid('conversation')?.toLines(),
+    input: store.state.grid('input')?.toLines(),
+  }));
+  store.batch(() => {
+    store.apply(declare('conversation'));
+    store.apply(declare('input'));
+    store.apply({ type: 'layout', width: 60, height: 20, frames: [{ surface: 'conversation', x: 0, y: 0, width: 60, height: 15 }] });
+    store.apply({ type: 'focus', surface: 'input' });
+    store.apply({ type: 'render', mode: 'full', surface: 'conversation', flush: true, grid: [[{ ch: 'A' }]] });
+    store.batch(() => store.apply({ type: 'render', mode: 'full', surface: 'input', flush: true, grid: [[{ ch: 'B' }]] }));
+    expect(seen).toEqual([]);
+  });
+  expect(seen).toEqual([{ focused: 'input', width: 60, conversation: ['A'], input: ['B'] }]);
+  store.batch(() => store.apply({ type: 'focus', surface: 'input' }));
+  expect(seen).toHaveLength(1);
+  store.apply({ type: 'focus', surface: 'conversation' });
+  expect(seen).toHaveLength(2);
 });
 
 describe("RendererState", () => {
@@ -67,6 +93,44 @@ describe("RendererState", () => {
       s.apply({ type: "input", surface: "session", data: { kind: "text", text: "x" } }),
     ).toBe(false);
   });
+});
+
+it('treats reordered wire fields as the same layout and tracks visual field changes', () => {
+  const state = new RendererState();
+  const chrome = { border: 'gray', accent: 'blue', text: 'white', muted: 'gray', titleBackground: 'black', warning: 'red', borderStyle: 'single', controls: 'focus' } as const;
+  const frame = { surface: 'session', x: 0, y: 0, width: 80, height: 24, chrome };
+  const layout = { type: 'layout' as const, width: 80, height: 24, frames: [frame] };
+  const { controls, ...colors } = chrome;
+  expect(state.apply(layout)).toBe(true);
+  expect(state.apply({ height: 24, width: 80, frames: [{ ...frame, chrome: { controls, ...colors }, hovered: undefined }], type: 'layout' })).toBe(false);
+  expect(state.apply({ ...layout, frames: [{ ...frame, hovered: true }] })).toBe(true);
+  expect(state.apply({ ...layout, frames: [{ ...frame, hovered: true, chrome: { ...chrome, accent: 'cyan' } }] })).toBe(true);
+  expect(state.apply({ type: 'declare', surfaces: [{ title: 'Main', id: 'session', kind: 'pane' }] })).toBe(true);
+  expect(state.apply({ type: 'declare', surfaces: [{ id: 'session', kind: 'pane', title: 'Main' }] })).toBe(false);
+  expect(state.apply({ type: 'declare', surfaces: [{ id: 'session', kind: 'pane', title: 'Renamed' }] })).toBe(true);
+});
+
+it('masks only the native image rectangle and restores the underlying cells when it moves or disappears', () => {
+  const state = new RendererState(true);
+  const grid = ['AAA', 'BBB', 'CCC'].map(value => [...value].map(ch => ({ ch, bold: true })));
+  const raster = { width: 1, height: 1, rgba: 'AAECAw==', column: 1, row: 1, columns: 2, rows: 1 };
+  const message = { type: 'render' as const, mode: 'full' as const, flush: true, surface: 'session', grid };
+  state.apply({ ...message, raster });
+  const cells = state.grid('session')!;
+  const lines = () => Array.from({ length: cells.height }, (_, i) => cells.renderSegments(i).map(segment => segment.text).join(''));
+  expect(lines()).toEqual(['AAA', 'B  ', 'CCC']);
+  const first = cells.renderSegments(0), masked = cells.renderSegments(1);
+  expect(masked[1].style.bold).toBeUndefined();
+  state.apply({ ...message, raster: { ...raster, rgba: 'BAUGBw==' } });
+  expect(state.textChanged).toBe(false);
+  expect(cells.renderSegments(1)).toBe(masked);
+  state.apply({ ...message, raster: { ...raster, row: 2, column: 2 } });
+  expect(lines()).toEqual(['AAA', 'BBB', 'CC ']);
+  expect(cells.renderSegments(0)).toBe(first);
+  state.apply(message);
+  expect(lines()).toEqual(['AAA', 'BBB', 'CCC']);
+  expect(cells.renderSegments(2)[0].style.bold).toBe(true);
+  expect(grid[1].map(cell => cell.ch).join('')).toBe('BBB');
 });
 
 it('changes native pixels without marking unchanged text, layout or declarations dirty',()=>{

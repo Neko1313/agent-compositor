@@ -39,16 +39,28 @@ export interface HooksServiceScope {
   readonly signal: AbortSignal;
 }
 
+export interface BackgroundHumanAttempt {
+  /** Scope a trusted detached worker dispatch to this attempt. */
+  run<T>(work: () => T): T;
+  close(): void;
+}
+
+export interface BackgroundHumanOwner {
+  open(scope: { runId: string; generation: number; signal: AbortSignal }): BackgroundHumanAttempt | undefined;
+}
+
 /** The plugin-facing $ object. Services use the event chain; local forms and private settings use guarded host callbacks. */
 export interface HooksApi {
   /** Trusted plugin lifetime, independent of a foreground turn; revoked on unload. */
   background():HooksApi;
+  /** Capture the authenticated human owner before detaching a background operation. */
+  captureBackgroundHumanOwner?(): BackgroundHumanOwner | undefined;
   readonly plugin: string;
   /** continue the chain, optionally with a rewritten event */
   readonly next: (event?: unknown) => NextHandle;
   /** aborted when the hook's thread budget fires */
   readonly signal: AbortSignal;
-  readonly session: { id: string; cwd: string };
+  readonly session: { id: string; cwd: string; subagent?: true };
   storage: {
     configure(name: string, value: Record<string, unknown>, scope?: "project" | "global"): Promise<void>;
     paths?: { home: string; state: string; project: string };
@@ -119,7 +131,7 @@ export interface HooksApi {
       args: unknown,
       options?: {signal?:AbortSignal}
     ): Promise<{ ok: boolean; output?: unknown; error?: string }>;
-    compact(reason?: string): Promise<void>;
+    compact(reason?: string, focus?: string): Promise<void>;
     clear(): Promise<void>;
   };
   telemetry: {
@@ -127,7 +139,8 @@ export interface HooksApi {
     measure<T>(name: string, fn: () => Promise<T>): Promise<T>;
   };
   /** emit any catalog event through the dispatcher; returns the chain result */
-  emit(event: string, input: unknown): Promise<unknown>;
+  /** Restrict this emission to an operation signal within the plugin's own lifetime. */
+  emit(event: string, input: unknown, signal?: AbortSignal): Promise<unknown>;
 }
 
 export class PermissionError extends Error {
@@ -168,6 +181,7 @@ export class HooksHost {
   private invocationOriginBinding?: object;
   private toolOperationOriginProvider?:()=>unknown;
   private toolOperationOriginBinding?:object;
+  private backgroundHumanOwnerProvider?: () => BackgroundHumanOwner | undefined;
   get currentSignal():AbortSignal|undefined{return this.serviceSignal.getStore();}
   get currentServiceScope():HooksServiceScope|undefined{return this.serviceScope.getStore();}
   /** A captured scope masks ambient authority even when its origin is absent. */
@@ -212,6 +226,10 @@ export class HooksHost {
   setToolOperationOriginProvider(provider:()=>unknown):()=>void {
     const binding={};this.toolOperationOriginBinding=binding;this.toolOperationOriginProvider=provider;
     return()=>{if(this.toolOperationOriginBinding===binding){this.toolOperationOriginBinding=undefined;this.toolOperationOriginProvider=undefined;}};
+  }
+  /** Bind the Core's private human-owner capture. No catalog payload conveys this capability. */
+  setBackgroundHumanOwnerProvider(provider: () => BackgroundHumanOwner | undefined): void {
+    this.backgroundHumanOwnerProvider = provider;
   }
   private readonly workspaceRoot: string;
 
@@ -397,6 +415,12 @@ export class HooksHost {
 
     return {
       background:()=>{access('service.agent.enqueue');if(this.pluginTrust.get(plugin)!=='trusted')throw Error('Only trusted plugins may retain background capabilities');return host.buildApi(plugin,ctx,true);},
+      ...(this.pluginTrust.get(plugin) === 'trusted' ? {
+        captureBackgroundHumanOwner: () => {
+          if (detached || background || signal.aborted || host.rendering.getStore() !== undefined) return undefined;
+          return runScoped(() => host.backgroundHumanOwnerProvider?.());
+        },
+      } : {}),
       plugin,
       next: (event?: unknown) => {
         if(detached)throw Error('Background callbacks cannot continue a completed hook');
@@ -524,8 +548,8 @@ export class HooksHost {
             error?: string;
           }>;
         },
-        compact: async (reason) => {
-          await callService("service.agent.compact", { reason });
+        compact: async (reason, focus) => {
+          await callService("service.agent.compact", { reason, focus });
         },
         clear: async () => {
           await callService("service.agent.clear", {});
@@ -549,7 +573,7 @@ export class HooksHost {
           }
         },
       },
-      emit: async (event, input) => {
+      emit: async (event, input, cancellation) => {
         access(event);
         if (
           [
@@ -566,7 +590,13 @@ export class HooksHost {
           ].includes(event)
         )
           stateGuard(event);
-        return (await runScoped(() => host.emit(event, input,signal))).value;
+        const operationSignal = cancellation ? AbortSignal.any([signal, cancellation]) : signal;
+        operationSignal.throwIfAborted();
+          const {value,faults} = await runScoped(() => host.emit(event, input, operationSignal), operationSignal);
+          // A timed-out or failed review cannot approve a change of provider route.
+          if (event === 'model.switch.prepare' && faults.length && !(value && typeof value === 'object' && 'deny' in value))
+            return {deny:'Model switch review did not complete.'};
+          return value;
       },
     };
   }
@@ -577,8 +607,8 @@ export class HooksHost {
     const r = this.runtime;
     const root = this.workspaceRoot;
 
-    r.setResolver("service.agent.compact", async ({reason}) => {
-      await this.config.agent?.compact(reason); return {value:true};
+    r.setResolver("service.agent.compact", async ({reason,focus}) => {
+      await this.config.agent?.compact(reason,focus); return {value:true};
     });
     r.setResolver("service.agent.clear", async () => {
       await this.config.agent?.clear(); return {value:true};

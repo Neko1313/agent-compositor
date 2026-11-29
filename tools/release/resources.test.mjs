@@ -9,9 +9,9 @@ async function fixture(){const root=await mkdtemp(join(tmpdir(),'ac-resources-')
 async function file(root,path,text){await mkdir(join(root,path,'..'),{recursive:true});await writeFile(join(root,path),text);}
 it('retains skill assets, default MCP config, referenced nested configs and explicitly declared runtime code',async()=>{
  const {source,dest}=await fixture();
- for(const path of ['skills/workflow/SKILL.md','.mcp.json','config/nested/servers.json','mcp/server.mjs','assets/icon.txt','bin/developer-only'])await file(source,path,path);
- await copyPluginResources(source,dest,{mcpServers:['config/nested/servers.json',{local:{command:'node'}}],resources:['mcp']});
- for(const path of ['skills/workflow/SKILL.md','.mcp.json','config/nested/servers.json','mcp/server.mjs','assets/icon.txt'])expect(await readFile(join(dest,path),'utf8')).toBe(path);
+ for(const path of ['skills/workflow/SKILL.md','.mcp.json','config/nested/servers.json','mcp/server.mjs','assets/icon.txt','templates/review.js','verify.js','bin/developer-only'])await file(source,path,path);
+ await copyPluginResources(source,dest,{mcpServers:['config/nested/servers.json',{local:{command:'node'}}],resources:['mcp'],workflows:['templates','./verify.js']});
+ for(const path of ['skills/workflow/SKILL.md','.mcp.json','config/nested/servers.json','mcp/server.mjs','assets/icon.txt','templates/review.js','verify.js'])expect(await readFile(join(dest,path),'utf8')).toBe(path);
  await expect(readFile(join(dest,'bin/developer-only'))).rejects.toMatchObject({code:'ENOENT'});
 });
 it.each(['../outside','/outside','.','./','./hooks.js','./node_modules/pkg','hooks.js','plugin.json','node_modules/pkg','bin/runtime'])('rejects escaping or bundle-owned resource %s',async path=>{

@@ -1,4 +1,4 @@
-import type { ChatMessage, ChatToolCall, CompletionRequest, ProviderEvent, ToolDecl } from "./provider.js";
+import type { ChatMessage, ChatToolCall, CompletionRequest, ProviderEvent, ProviderFailureCode, ToolDecl } from "./provider.js";
 import type { SessionEvent } from "@agent-compositor/session";
 
 /** Storage implementations need not inherit the on-disk SessionStore class. */
@@ -10,6 +10,7 @@ export interface SessionJournal {
 export interface TurnOutcome {
   text: string;
   error?: string;
+  errorCode?: ProviderFailureCode | 'max_output_tokens' | 'token_budget';
   metadata?: Record<string, unknown>;
   usage?: { inputTokens: number; outputTokens: number };
 }
@@ -38,5 +39,5 @@ export interface AgentTurnContext {
   execute(calls: ChatToolCall[]): Promise<void>;
   publish(text: string): Promise<string>;
   manageContext(): Promise<void>;
-  compact(reason?: string): Promise<void>;
+  compact(reason?: string, focus?: string): Promise<void>;
 }

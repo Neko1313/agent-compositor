@@ -38,9 +38,12 @@ function validate(value:any):Observation|undefined{
 }
 
 function observation(call:ChatToolCall,text:string,reported:any):Observation|undefined{
+ const saved=validate(reported.observation);
+ if(saved?.tool===call.name)return saved;
  const args=call.args as any;let result:any;
  if(call.name==='exec'&&reported.command&&typeof reported.command==='object')
   return validate({tool:'exec',command:args?.command,exitCode:reported.command.exitCode,started:reported.command.started});
+ if(reported.presentationRewritten===true)return;
  const marker='\n\nFile content (verbatim):\n',index=text.indexOf(marker);
  try{
   if(call.name==='read'&&text.startsWith('Read metadata (JSON):\n')&&index>=0){
@@ -52,6 +55,30 @@ function observation(call:ChatToolCall,text:string,reported:any):Observation|und
   return validate({tool:'read',path:args?.path,offset:args?.offset??1,characters:result.content.length,truncated:result.truncated,nextOffset:result.nextOffset});
  if((call.name==='write'||call.name==='edit')&&short(result?.path))return validate({tool:call.name,path:result.path});
  if(call.name==='exec')return validate({tool:'exec',command:args?.command,exitCode:result?.exitCode,started:result?.started});
+}
+
+/** Keep the bounded receipt that could be derived before the presentation was shortened. */
+export function toolProjectionObservation(call:ChatToolCall,message:ChatMessage):Observation|undefined{
+ const reported=message.metadata?.compositorToolResult as any;
+ if(reported?.ok===true&&call.name===message.name)return observation(call,message.content,reported);
+}
+
+export function applyToolResultProjection(message:ChatMessage,content:string,receipt:unknown):void{
+ const saved=validate(receipt);
+ const reported=message.metadata?.compositorToolResult;
+ if(saved?.tool===message.name&&reported&&typeof reported==='object'){
+  message.metadata={...message.metadata,compositorToolResult:{...reported,observation:saved}};
+ }
+ message.content=content;
+}
+
+export function applyToolHookRewrite(message:ChatMessage,content:string,receipt:unknown):void {
+ applyToolResultProjection(message,content,receipt);
+ const reported=message.metadata?.compositorToolResult;
+ if(reported&&typeof reported==='object'){
+  message.metadata={...message.metadata,compositorToolResult:{...reported,presentationRewritten:true}};
+ }
+ delete message.images;
 }
 
 /** Bounded tool-reported history, independent of natural-language model summaries. */

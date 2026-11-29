@@ -1,10 +1,11 @@
 import { describe,it,expect,afterEach,vi } from 'vitest';
-import { mkdtemp,rm,readFile,stat,mkdir } from 'node:fs/promises';
+import { mkdtemp,rm,readFile,stat,mkdir,writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { AgentCore, ScriptedProvider } from '@agent-compositor/core';
 import { ProjectStorage } from '@agent-compositor/config';
 import { ProviderRouter } from '@agent-compositor/provider';
+import { loadClaudePlugin } from '@agent-compositor/loader';
 import { uiFormSchema } from '@agent-compositor/events';
 import { FormDialog } from '../src/form.js';
 import { AppUI } from '../src/ui.js';
@@ -167,6 +168,95 @@ describe('proxy summary disclosure',()=>{
 });
 
 describe('settings controller lifecycle',()=>{
+ it('reviews explicit model changes with Claude hooks before saving or switching routes',async()=>{
+  const root=await temp(),storage=new ProjectStorage(root,{HOME:root});await storage.init();
+  await mkdir(join(root,'.claude-plugin'));
+  await writeFile(join(root,'.claude-plugin','plugin.json'),JSON.stringify({
+   name:'model-review',version:'1.0.0',hooks:{PreModelSwitch:[{matcher:'blocked|confirm',hooks:[{
+    type:'command',command:process.execPath,args:[join(root,'model-review.cjs')],
+   }]}]},
+  }));
+  await writeFile(join(root,'model-review.cjs'),`
+   const fs=require('node:fs');
+   const input=JSON.parse(fs.readFileSync(0,'utf8'));
+   fs.appendFileSync('review.jsonl',JSON.stringify(input)+'\\n');
+   console.log(JSON.stringify({hookSpecificOutput:{permissionDecision:input.to_model==='blocked'?'deny':'ask',permissionDecisionReason:'Review this model change.'}}));
+  `);
+  const review=await loadClaudePlugin(root);
+  const router=new ProviderRouter({default:{baseUrl:'http://localhost/v1',model:'old',apiKey:'fixture-key'}});
+  const controls=modelControls(router,storage,{setKey:async()=>{},refresh:async()=>{}},fetch);
+  let confirm=false;
+  const ask=vi.fn(async()=>confirm?'Switch model':'Keep current model');
+  const core=new AgentCore({cwd:root,provider:new ScriptedProvider([]),onAsk:ask,plugins:[controls,{manifest:review.manifest,hooks:review.hooks}]});
+  const reasons: unknown[]=[];
+  core.host.registerPlugin({name:'faulty-model-review',version:'1.0.0',trust:'trusted'}, {
+   'model.switch.prepare': event=>{if(event.toModel==='faulty')throw Error('fixture fault');},
+  });
+  core.subscribe(event=>{if(event.kind==='catalog'&&event.event==='prompt.blocked')reasons.push(event.input.reason);});
+  const modelFile=join(storage.paths.state,'model.json');
+  try {
+   await core.submit('/model blocked');
+   expect(reasons.at(-1)).toBe('Review this model change.');
+   await core.submit('/model faulty');
+   expect(reasons.at(-1)).toBe('Model switch review did not complete.');
+   expect(router.model).toBe('old');
+   await expect(readFile(modelFile,'utf8')).rejects.toMatchObject({code:'ENOENT'});
+   await core.submit('/model confirm');
+   expect(router.model).toBe('old');
+   expect(reasons.at(-1)).toBe('Model switch was not confirmed.');
+   confirm=true;
+   await core.submit('/model confirm');
+   expect(router.model).toBe('confirm');
+   expect(JSON.parse(await readFile(modelFile,'utf8'))).toEqual('confirm');
+   await core.submit('/model confirm');
+   expect(ask).toHaveBeenCalledTimes(2);
+   const rows=(await readFile(join(root,'review.jsonl'),'utf8')).trim().split('\n').map(line=>JSON.parse(line));
+   expect(rows.map(({to_model})=>to_model)).toEqual(['blocked','confirm','confirm']);
+   expect(rows[0]).toMatchObject({hook_event_name:'PreModelSwitch',from_model:'old',to_model:'blocked',requested_model:'blocked',source:'command'});
+   expect(JSON.stringify(rows)).not.toContain('fixture-key');
+  } finally {await core.close();}
+ });
+
+ it('adds post-switch hook context to one foreground request for the selected route',async()=>{
+  const root=await temp(),storage=new ProjectStorage(root,{HOME:root});await storage.init();
+  await mkdir(join(root,'.claude-plugin'));
+  await writeFile(join(root,'.claude-plugin','plugin.json'),JSON.stringify({
+   name:'model-notes',version:'1.0.0',
+   userConfig:{secret:{type:'string',title:'Secret',description:'Fixture secret',sensitive:true}},
+   hooks:{PostModelSwitch:[{hooks:['json','plain'].map(mode=>({type:'command',command:process.execPath,
+    args:[join(root,'post-switch.cjs'),mode],
+   }))}]},
+  }));
+  const secret='fixture-post-switch-secret';
+  await writeFile(join(root,'post-switch.cjs'),`
+   const {from_model,to_model}=JSON.parse(require('node:fs').readFileSync(0,'utf8'));
+   if (process.argv[2]==='plain') console.log('Plain context for '+to_model);
+   else console.log(JSON.stringify({hookSpecificOutput:{additionalContext:from_model+' to '+to_model+' '+process.env.CLAUDE_PLUGIN_OPTION_SECRET}}));
+  `);
+  const review=await loadClaudePlugin(root,{options:{secret}});
+  const router=new ProviderRouter({default:{baseUrl:'http://localhost/v1',model:'old',apiKey:''}});
+  const controls=modelControls(router,storage,{setKey:async()=>{},refresh:async()=>{}},fetch);
+  const provider=new ScriptedProvider([{text:'Auxiliary'},{text:'First answer'},{text:'Next answer'}]);
+  const core=new AgentCore({cwd:root,provider,model:()=>router.model,currentModelRoute:()=>({
+   profile:router.credentialProfile,model:router.model,revision:router.routeRevision,
+  }),plugins:[controls,{manifest:review.manifest,hooks:review.hooks}]});
+  try {
+   await core.submit('/model intermediate');
+   await core.submit('/model final');
+   const signal=new AbortController().signal;
+   for await (const _event of core.streamModel({messages:[{role:'user',content:'Internal call'}],tools:[],signal})) {}
+   await core.submit('Use the new model');
+   await core.submit('Follow-up');
+   const context=(index:number)=>provider.requests[index].messages.filter(message=>message.content.startsWith('PostModelSwitch hook context:'));
+   expect(context(0)).toEqual([]);
+   expect(context(1)).toEqual([{role:'user',origin:'harness',content:'PostModelSwitch hook context:\n'+
+    JSON.stringify(['intermediate to final [redacted]','Plain context for final'])}]);
+   expect(context(2)).toEqual([]);
+   expect(JSON.stringify(core.getMessages())).not.toContain('PostModelSwitch hook context');
+   expect(JSON.stringify(provider.requests)).not.toContain(secret);
+  } finally {await core.close();}
+ });
+
  it('discovers models, retries invalid edits, copies keys, cancels and removes profiles',async()=>{
   const root=await temp(),storage=new ProjectStorage(root,{HOME:root});await storage.init();
   const router=new ProviderRouter({default:{baseUrl:'http://localhost/v1',model:'old',apiKey:'original-key'}});
@@ -178,7 +268,9 @@ describe('settings controller lifecycle',()=>{
   const values={id:'copy',type:'openai-compat',baseUrl:'http://localhost/v1',model:'alpha',key:'',clearKey:false,timeoutMs:'120000',maxOutputTokens:'',scope:'project'};
   answers=[{action:'save',values:{...values,id:'bad/id'}},{action:'discover',values},{action:'use',values:{model:'beta'}},{action:'save',values:{...values,model:'beta'}}];
   await press('edit:default');expect(requests.some(r=>r.description?.includes('starting with a letter'))).toBe(true);expect(router.profiles.copy.model).toBe('beta');expect(auth.setKey).toHaveBeenCalledWith('copy','original-key');
-  answers=[{action:'use',values:{model:'alpha'}}];await press('discover:copy');expect(router.model).toBe('alpha');expect(JSON.parse(await readFile(join(storage.paths.state,'model.json'),'utf8'))).toEqual({profile:'copy',model:'alpha'});
+  router.profiles.alpha={baseUrl:'http://localhost/v1',model:'collision',apiKey:'different-key'};
+  answers=[{action:'use',values:{model:'alpha'}}];await press('discover:copy');expect(router.model).toBe('alpha');expect(router.credentialProfile).toBe('copy');expect(JSON.parse(await readFile(join(storage.paths.state,'model.json'),'utf8'))).toEqual({profile:'copy',model:'alpha'});
+  router.refreshSelection();expect(router.credentialProfile).toBe('copy');
   await press('test:copy');expect(auth.refresh).toHaveBeenCalled();expect(notifications.join()).toContain('Connection OK');
   answers=[{action:'cancel',values:{model:'beta'}}];await press('discover:copy');expect(router.model).toBe('alpha');
   await press('proxy');await press('access');expect($.emit).toHaveBeenCalledWith('prompt.submit',{text:'/proxy configure'});

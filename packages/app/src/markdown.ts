@@ -62,7 +62,7 @@ function wrapped(source: Cell[], width: number, hard = false): Cell[][] {
         flush();
     return result;
 }
-function blocks(tokens: Token[], width: number, theme: Appearance, depth = 0): Cell[][] {
+function blocks(tokens: Token[], width: number, theme: Appearance, depth = 0, previousLineHasCells = false): Cell[][] {
     if (depth > 16)
         return [];
     const out: Cell[][] = [];
@@ -71,7 +71,7 @@ function blocks(tokens: Token[], width: number, theme: Appearance, depth = 0): C
     for (const token of tokens as any[]) {
         switch (token.type) {
             case 'space':
-                if (out.length && out.at(-1)!.length)
+                if (out.length ? out.at(-1)!.length : previousLineHasCells)
                     out.push([]);
                 break;
             case 'heading':
@@ -145,10 +145,70 @@ function blocks(tokens: Token[], width: number, theme: Appearance, depth = 0): C
     }
     return out;
 }
+
+function renderRows(tokens: Token[], columns: number, theme: Appearance, previousLineHasCells = false): Row[] {
+    return blocks(tokens, Math.max(1, columns), theme, 0, previousLineHasCells).map(row => ({ text: text(row), cells: row }));
+}
+
+/** Find a token that can start a fresh lexer without context from the preceding block. */
+function stableBoundary(source: string, tokens: Token[]): { index: number; offset: number } {
+    let offset = 0, boundary = { index: 0, offset: 0 };
+    for (let i = 0; i < tokens.length; i++) {
+        const { raw, type } = tokens[i];
+        if (!raw || !source.startsWith(raw, offset)) break;
+        if (offset > 0 && source[offset - 1] === '\n') {
+            const heading = type === 'heading' && /^ {0,3}#{1,6}(?: |\n|$)/u.test(raw);
+            const fence = type === 'code' && /^ {0,3}(?:`{3,}|~{3,})/u.test(raw);
+            const gap = tokens[i - 1].type === 'space' && /\n *\n/u.test(tokens[i - 1].raw);
+            if ((heading || fence || type === 'paragraph' && gap) && source.indexOf('\n', offset) !== -1) {
+                boundary = { index: i, offset };
+            }
+        }
+        offset += raw.length;
+    }
+    return boundary;
+}
+
+/** Keep completed blocks across append-only assistant paints at a fixed width and theme. */
+export class StreamingMarkdown {
+    private previous = '';
+    private prefix = '';
+    private committed: Row[] = [];
+
+    constructor(private readonly columns: number, private readonly theme: Appearance) {}
+
+    rows(source: string): Row[] {
+        // Reference definitions can resolve links in any earlier block.
+        const hasDefinition = source.includes(']:');
+        const appended = source.startsWith(this.previous);
+        this.previous = source;
+        if (hasDefinition || !appended) {
+            this.prefix = '';
+            this.committed = [];
+        }
+        if (hasDefinition) return markdownRows(source, this.columns, this.theme);
+        const tail = source.slice(this.prefix.length);
+        try {
+            const tokens = marked.lexer(tail, { gfm: true });
+            const boundary = stableBoundary(tail, tokens);
+            if (boundary.index) {
+                const stable = renderRows(tokens.slice(0, boundary.index), this.columns, this.theme, !!this.committed.at(-1)?.cells?.length);
+                this.committed = this.committed.concat(stable);
+                this.prefix += tail.slice(0, boundary.offset);
+            }
+            return this.committed.concat(renderRows(tokens.slice(boundary.index), this.columns, this.theme, !!this.committed.at(-1)?.cells?.length));
+        } catch {
+            this.prefix = '';
+            this.committed = [];
+            return markdownRows(source, this.columns, this.theme);
+        }
+    }
+}
+
 /** Input has already passed terminal-control sanitization in presentation.clean. */
 export function markdownRows(source: string, columns: number, theme: Appearance): Row[] {
     try {
-        return blocks(marked.lexer(source, { gfm: true }), Math.max(1, columns), theme).map(row => ({ text: text(row), cells: row }));
+        return renderRows(marked.lexer(source, { gfm: true }), columns, theme);
     }
     catch {
         return source.split('\n').flatMap(s => wrapped(cells(s, { fg: theme.colors.text }), columns).map(row => ({ text: text(row), cells: row })));

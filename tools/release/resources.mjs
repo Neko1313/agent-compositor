@@ -10,7 +10,8 @@ export async function copyPluginResources(source, destination, manifest) {
     return true;
   };
   const references = (Array.isArray(manifest.mcpServers) ? manifest.mcpServers : [manifest.mcpServers]).filter(item => typeof item === 'string');
-  const declared = [...(manifest.resources ?? []), ...references];
+  const workflows = Array.isArray(manifest.workflows) ? manifest.workflows : manifest.workflows ? [manifest.workflows] : [];
+  const declared = [...(manifest.resources ?? []), ...references, ...workflows];
   for (const resource of new Set(['assets','skills','.mcp.json','worker.mjs','install.mjs','distribution.mjs','README.md','CHANGELOG.md','plugin.test.json',...declared])) {
     const name = posix.normalize(resource.replaceAll('\\', '/')).replace(/\/$/, '');
     if (name === '.' || isAbsolute(name) || resource.split(/[\\/]/).includes('..')) throw Error('Bundle resources must use package-relative paths');

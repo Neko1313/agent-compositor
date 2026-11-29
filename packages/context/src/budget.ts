@@ -95,6 +95,11 @@ export class TokenBudget {
   get windowSize(): number { return this.contextWindow; }
   get outputReserve(): number { return this.output; }
 
+  /** Preserve host budget defaults while starting a separate conversation. */
+  fork(): TokenBudget {
+    return new TokenBudget({...this.settings, contextWindow: this.windowSize});
+  }
+
   /** Resolve a provider's capacity without replacing the caller's settings. */
   applyCapacity(capacity?:{contextWindow?:number;maxOutputTokens?:number},overrides:Partial<BudgetConfig>={}):void {
     const config={...this.settings,...overrides};
@@ -147,8 +152,9 @@ export class TokenBudget {
     };
   }
 
-  /** true when the transcript should be compacted before the next request */
-  shouldCompact(): boolean {
-    return this.breakdown().pressure >= this.highWaterMark;
+  /** A soft ceiling can trigger earlier without changing the actual model capacity. */
+  shouldCompact(ceiling = Infinity): boolean {
+    const {used, pressure} = this.breakdown();
+    return used >= ceiling || pressure >= this.highWaterMark;
   }
 }

@@ -5,6 +5,7 @@ import { atomicJson, type ProjectStorage } from '@agent-compositor/config';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { availableModels, profileId, profileSettings,reasoningOptions } from './provider-settings.js';
+class ModelSwitchDeclined extends Error {}
 const presets={
   ollama:{label:'Ollama',metadataProvider:'ollama',type:'openai-compat',baseUrl:'http://127.0.0.1:11434/v1',model:''},
   openai:{label:'OpenAI',type:'openai-responses',baseUrl:'https://api.openai.com/v1',model:''},
@@ -18,7 +19,54 @@ export function modelControls(router:ProviderRouter,storage:ProjectStorage,auth:
     const file=scopeFile(scope);const existing=await readFile(file,'utf8').then(JSON.parse).catch((e:any)=>{if(e.code!=='ENOENT')throw e;return{};});
     await atomicJson(file,{...existing,profiles:{...existing.profiles,[name]:value}});
   }
-  const choose=async(name:string,$:HooksApi)=>{router.select(name);await atomicJson(join(storage.paths.state,'model.json'),name);await $.ui.notify(`Model: ${router.model}`);};
+  async function applySelection(name:string,model?:string){
+    // Validate the route before writing the choice, including provider/model pairs.
+    router.previewSelection(name,model);
+    await atomicJson(join(storage.paths.state,'model.json'),model===undefined?name:{profile:name,model});
+    router.select(name,model);
+    return router.routeRevision;
+  }
+  async function selectAndAnnounce(name:string,$:HooksApi){
+    await applySelection(name);
+    await $.ui.notify(`Model: ${router.model}`);
+  }
+  let pendingSelection = Promise.resolve();
+  function choose(name:string,$:HooksApi,source:'command'|'picker',model?:string){
+    const task = pendingSelection.then(async()=>{
+      $.signal.throwIfAborted();
+      const target = router.previewSelection(name,model);
+      const fromModel = router.model, fromProfile = router.credentialProfile;
+      const transition = {fromModel,toModel:target.model,requestedModel:model??name,fromProfile,toProfile:target.profile,source};
+      const changed = target.model !== fromModel || target.profile !== fromProfile;
+      if (changed) {
+        const verdict = await $.emit('model.switch.prepare', transition) as {deny?:string; approvalReason?:string} | undefined;
+        $.signal.throwIfAborted();
+        if (typeof verdict?.deny === 'string')
+          throw new ModelSwitchDeclined(verdict.deny.trim().slice(0,2048) || 'Model switch denied by a hook.');
+        if (typeof verdict?.approvalReason === 'string') {
+          const approve = 'Switch model';
+          const confirmation = await $.ui.ask({
+            question:`Switch to ${target.model.slice(0,200)} on ${target.profile.slice(0,100)}?\n${verdict.approvalReason.slice(0,1500)}`,
+            options:['Keep current model',approve], allowOther:false,
+          }).catch(()=>{
+            $.signal.throwIfAborted();
+            throw new ModelSwitchDeclined('Model switch requires interactive confirmation.');
+          });
+          if (confirmation !== approve) throw new ModelSwitchDeclined('Model switch was not confirmed.');
+        }
+      }
+      $.signal.throwIfAborted();
+      const currentTarget = router.previewSelection(name,model);
+      if (router.model !== fromModel || router.credentialProfile !== fromProfile ||
+          currentTarget.model !== target.model || currentTarget.profile !== target.profile)
+        throw new ModelSwitchDeclined('The model route changed during review. Select the model again.');
+      const revision = await applySelection(name,model);
+      if (changed && router.routeRevision === revision) await $.emit('model.switch.complete',{...transition,revision});
+      await $.ui.notify(`Model: ${router.model}`);
+    });
+    pendingSelection = task.catch(()=>{});
+    return task;
+  }
   const show=async($:HooksApi)=>$.ui.view('models','Models & providers',{lines:[
     {text:`Active: ${router.credentialProfile} · ${router.model}`,bold:true},
     {text:`Reasoning: ${router.reasoningEffort??'provider default'}`,tone:'muted'},
@@ -83,7 +131,7 @@ export function modelControls(router:ProviderRouter,storage:ProjectStorage,auth:
         const effective=scope==='global'?profileSettings((await storage.config('providers.json')).profiles[id]):saved;
         router.profiles[id]={...router.profiles[id],...effective,maxOutputTokens:effective.maxOutputTokens,timeoutMs:effective.timeoutMs,contextWindow:effective.contextWindow,reasoningEffort:effective.reasoningEffort,apiKey:router.profiles[id]?.apiKey??'',fetch:fetcher};
         if(pendingKey||clearKey||(existing&&existing!==id&&key))await auth.setKey(id,clearKey?'':pendingKey||key);
-        await choose(id,$);if(!forSetup)await show($);return;
+        await selectAndAnnounce(id,$);if(!forSetup)await show($);return;
       }catch(error){message=(error as Error).message;}
     }
   }
@@ -104,23 +152,23 @@ export function modelControls(router:ProviderRouter,storage:ProjectStorage,auth:
       const effective=profileSettings((await storage.config('providers.json')).profiles[name]);router.setReasoningEffort(name,effective.reasoningEffort);
       await $.ui.notify(`Reasoning: ${effective.reasoningEffort??'provider default'}`);await show($);return;
     }
-    if(kind==='use'||kind==='model'){await choose(name,$);await show($);return;}
+    if(kind==='use'||kind==='model'){await choose(name,$,'picker');await show($);return;}
     if(kind==='edit'){await edit(name,$);return;}
     if(kind==='remove'){
       if(name==='default')throw Error('The default profile cannot be removed');
       const result=await $.ui.form({title:`Remove profile · ${name}`,description:'This removes the connection for this project. Stored credentials are retained for other projects.',fields:[{id:'confirm',label:'Remove this profile',type:'toggle',value:false}],actions:[{id:'remove',label:'Remove profile'},{id:'cancel',label:'Cancel'}]});
-      if(result?.action==='remove'&&result.values.confirm){await saveProfile(name,null,'project');delete router.profiles[name];if(router.credentialProfile===name)await choose('default',$);await show($);}return;
+      if(result?.action==='remove'&&result.values.confirm){await saveProfile(name,null,'project');if(router.credentialProfile===name)await selectAndAnnounce('default',$);delete router.profiles[name];await show($);}return;
     }
     await auth.refresh(name,$.signal);
     const models=await availableModels(router.profiles[name],fetcher,$.signal);
     if(kind==='test'){await $.ui.notify(`Connection OK · ${models.length} models`);return;}
-    const selected=await pickModel(models,router.profiles[name].model,$);if(selected){await choose(name,$);router.select(selected);await atomicJson(join(storage.paths.state,'model.json'),{profile:name,model:selected});await $.ui.notify(`Model: ${selected}`);await show($);}
+    const selected=await pickModel(models,router.profiles[name].model,$);if(selected){await choose(name,$,'picker',selected);await show($);}
   };
   return {configureSetup:async($,existing)=>{
-    if(existing.length){const selected=await $.ui.form({title:'Choose a connection',fields:[{id:'profile',label:'Profile',type:'select',value:existing.includes(router.credentialProfile)?router.credentialProfile:existing[0],options:[...existing.map(value=>({value,label:value})),{value:'__new__',label:'Add a new provider'}]}],actions:[{id:'choose',label:'Continue'},{id:'cancel',label:'Cancel'}]});if(!selected||selected.action!=='choose')return;if(selected.values.profile!=='__new__'){await choose(String(selected.values.profile),$);return;}}
+    if(existing.length){const selected=await $.ui.form({title:'Choose a connection',fields:[{id:'profile',label:'Profile',type:'select',value:existing.includes(router.credentialProfile)?router.credentialProfile:existing[0],options:[...existing.map(value=>({value,label:value})),{value:'__new__',label:'Add a new provider'}]}],actions:[{id:'choose',label:'Continue'},{id:'cancel',label:'Cancel'}]});if(!selected||selected.action!=='choose')return;if(selected.values.profile!=='__new__'){await choose(String(selected.values.profile),$,'picker');return;}}
     await edit(undefined,$,true);
   },manifest:{name:'model-selector',version:'1.1.0',trust:'trusted',hookTimeouts:{'ui.press':300000,'prompt.submit':300000}},hooks:{
-    'prompt.submit':async(e,$)=>{const[command,...rest]=e.text.trim().split(/\s+/);if(!['/model','/models','/providers','/settings'].includes(command))return;try{if(command==='/model'&&rest.length)await choose(rest.join(' '),$);else await show($);}catch(error){await $.ui.notify((error as Error).message,'error');}return{drop:'model-selector: handled'};},
+    'prompt.submit':async(e,$)=>{const[command,...rest]=e.text.trim().split(/\s+/);if(!['/model','/models','/providers','/settings'].includes(command))return;try{if(command==='/model'&&rest.length)await choose(rest.join(' '),$,'command');else await show($);}catch(error){if(error instanceof ModelSwitchDeclined)return{block:error.message};await $.ui.notify((error as Error).message,'error');}return{drop:'model-selector: handled'};},
     'ui.press':async(e,$)=>{if(e.site!=='plugin-model-selector-models')return;try{await action(e.key,$);}catch(error){await $.ui.notify((error as Error).message,'error');}},
   }};
 }

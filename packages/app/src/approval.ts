@@ -1,6 +1,7 @@
 import type { AgentCoreOptions } from "@agent-compositor/core";
 import type { WireMessage } from "@agent-compositor/protocol";
 import { textRows, type Row } from "./presentation.js";
+import { literalApprovalRows, workflowApprovalArguments, workflowApprovalPreview } from "./workflow-approval.js";
 type Request = Parameters<NonNullable<AgentCoreOptions["onApproval"]>>[0];
 type Input = Extract<WireMessage, { type: "input" }>["data"];
 export interface ApprovalChoice {
@@ -16,15 +17,32 @@ const choices = [
 /** Keep identity and permission scopes visible while the full action scrolls. */
 export class ApprovalDialog {
   scroll = 0;
-  focus = 3;
+  focus: number;
+  private readonly choices: readonly (typeof choices)[number][];
   private hits = new Map<number, number>();
-  constructor(readonly request: Request) {}
+  private reviewedBody?: { columns: number; rows: Row[] };
+  constructor(readonly request: Request, private readonly showArguments = false) {
+    this.choices = request.onceOnly ? [choices[0], choices[3]] : choices;
+    this.focus = this.choices.length - 1;
+  }
   private details(columns: number): Row[] {
-    const lines: Row[] = [];
+    if (this.reviewedBody?.columns === columns) return this.reviewedBody.rows;
+    let lines: Row[] = [];
     if (Array.from(this.request.tool).length + 6 > columns)
       lines.push(
         ...textRows(`Tool name: ${this.request.tool}`, columns, "warning"),
       );
+    if (this.request.review) {
+      lines.push(
+        ...literalApprovalRows(this.request.review.summary, columns),
+        { text: "" },
+        ...literalApprovalRows(this.request.review.document, columns),
+      );
+      this.reviewedBody = { columns, rows: lines };
+      return lines;
+    }
+    const workflow = workflowApprovalPreview(this.request.tool, this.request.input);
+    for (const { label, value } of workflow) lines.push(...textRows(`${label}: ${value}`, columns));
     for (const [name, value] of Object.entries(this.request.descriptor)) {
       if (name === "tool" || value === undefined) continue;
       lines.push(
@@ -39,22 +57,27 @@ export class ApprovalDialog {
         { text: "" },
         ...textRows(this.request.reason, columns, "warning"),
       );
-    return lines.length
+    if (workflow.length) lines.push(...workflowApprovalArguments(this.request.input, columns));
+    else if (this.showArguments && this.request.input !== undefined)
+      lines = lines.concat(literalApprovalRows(`Arguments: ${JSON.stringify(this.request.input, null, 2)}`, columns));
+    const rows = lines.length
       ? lines
-      : [{ text: "No additional action details.", tone: "muted" }];
+      : [{ text: "No additional action details.", tone: "muted" as const }];
+    if (workflow.length || this.showArguments) this.reviewedBody = { columns, rows };
+    return rows;
   }
   rows(columns: number): Row[] {
     return [
       { text: `Tool: ${this.request.tool}`, bold: true, tone: "warning" },
       ...this.details(columns),
-      ...choices.map((c) => ({ text: `[ ${c.label} ]` })),
+      ...this.choices.map((c) => ({ text: `[ ${c.label} ]` })),
     ];
   }
   interactiveRow(row: number) {
     return this.hits.has(row);
   }
   visible(columns: number, height: number): Row[] {
-    const footer = choices.map((choice, index) => ({
+    const footer = this.choices.map((choice, index) => ({
       text: `${index === this.focus ? "›" : " "} [ ${choice.label} ]`,
       selected: index === this.focus,
       tone: choice.allow ? ("text" as const) : ("warning" as const),
@@ -97,7 +120,7 @@ export class ApprovalDialog {
       return;
     }
     if (input.kind === "text") {
-      const index = choices.findIndex(
+      const index = this.choices.findIndex(
         (c) => c.key === input.text.toLowerCase(),
       );
       if (index >= 0) return this.choose(index);
@@ -105,8 +128,8 @@ export class ApprovalDialog {
       return;
     }
     if (input.kind !== "key") return;
-    if (input.key === "escape") return this.choose(3);
-    const index = choices.findIndex((c) => c.key === input.key.toLowerCase());
+    if (input.key === "escape") return this.choose(this.choices.length - 1);
+    const index = this.choices.findIndex((c) => c.key === input.key.toLowerCase());
     if (index >= 0) return this.choose(index);
     if (input.key === "pageup" || input.key === "pagedown") {
       this.scroll += input.key === "pageup" ? -5 : 5;
@@ -124,15 +147,15 @@ export class ApprovalDialog {
       this.focus =
         (this.focus +
           (input.key === "up" || input.modifiers?.includes("shift") ? -1 : 1) +
-          choices.length) %
-        choices.length;
+          this.choices.length) %
+        this.choices.length;
       return;
     }
     if (input.key === "enter" || input.key === "space")
       return this.choose(this.focus);
   }
   private choose(index: number): ApprovalChoice {
-    const c = choices[index];
+    const c = this.choices[index];
     return { allow: c.allow, scope: c.scope };
   }
 }

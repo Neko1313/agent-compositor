@@ -139,6 +139,8 @@ export async function extensionManager(
   const activationRestriction=(name:string)=>allowlist&&!allowlist.includes(name)?'Plugin is excluded by enabledPlugins; add it to that explicit allowlist first':blocked.includes(name)?'Plugin is blocked by disabledPlugins; remove that explicit restriction first':undefined;
   const disabled = () => [...new Set([...states.user.disabled,...states.project.disabled])].filter(name=>!enabled().includes(name));
   let available:()=>Promise<{name:string;version:string;kind?:string;shared?:boolean;bundled?:boolean;directory?:string}[]> = async()=>[];
+  let loaded: () => ReadonlyMap<string, string> = () => new Map();
+  let loadErrors: () => ReadonlyMap<string, string> = () => new Map();
   const activationScope=(name:string)=>states.project.enabled?.includes(name)?'project':states.user.enabled?.includes(name)?'user':'configured';
   const installedPath=(scope:'user'|'project',name:string)=>join(scope==='user'?join(globalRoot,'plugins'):states.project.installed[name]?.location==='legacy'?legacyProjectDirectory:projectDirectory,name);
   const selectedPath=(name:string)=>{
@@ -173,14 +175,16 @@ export async function extensionManager(
   async function control(args: any, signal: AbortSignal,fetcher:typeof fetch=fetch,onMutation:()=>void=()=>{}) {
     signal.throwIfAborted();
     if (args.action === "list"){
-      const rows=await inventory(),selected=enabled();
+      const rows=await inventory(),selected=enabled(),active=loaded(),failures=loadErrors(),managed=installed();
       return {
         catalog: await catalog(),
-        installed: installed(),
+        installed: managed,
         disabled: disabled(),
         enabled: enabled(),
         scopes: {user:{enabled:states.user.enabled??[],disabled:states.user.disabled},project:{enabled:states.project.enabled??[],disabled:states.project.disabled}},
-        available: rows.map(plugin=>({...plugin,enabled:selected.includes(plugin.name)&&(!selectedPath(plugin.name)||selectedPath(plugin.name)===plugin.directory)})),
+        available: rows.map(plugin=>({...plugin,enabled:selected.includes(plugin.name)&&(!selectedPath(plugin.name)||selectedPath(plugin.name)===plugin.directory),
+          activeVersion:active.get(plugin.name), loadError:plugin.directory ? failures.get(plugin.directory) : undefined,
+          scope:managed[plugin.name]?.scope ?? (plugin.shared?'user':'project')})),
         unavailable:selected.filter(name=>selectedPath(name)&&!rows.some(plugin=>plugin.name===name&&plugin.directory===selectedPath(name))),
         reload: "Use /reload after changes",
       };
@@ -378,6 +382,7 @@ export async function extensionManager(
         if(args.action==='install' && previous)throw Error('Plugin already exists in this scope; use update for managed versions');
         const old=structuredClone(state);
         const saved = previous ? await backup() : undefined;
+        const selectedBefore = enabled().includes(name);
         try {
           signal.throwIfAborted();
           onMutation();
@@ -415,7 +420,7 @@ export async function extensionManager(
           scope,
           activated:false,
           enabled:enabled().includes(name),
-          reloadRequired: true,
+          reloadRequired: args.action === 'update' || selectedBefore !== enabled().includes(name),
         };
       } finally {
         await rm(temp, { recursive: true, force: true });
@@ -463,7 +468,7 @@ export async function extensionManager(
   let userFetch:typeof fetch=fetch;
   let acquireMutation:(sessionId?:string)=> ((unchanged?:boolean)=>void)|undefined=()=>()=>{};
   const pending=new Map<string,{args:any;signal:AbortSignal;forget:()=>void}>();
-  const applyPending=async()=>{
+  const applyPending=async(onMutation:()=>void)=>{
     lifetime.signal.throwIfAborted();
     if(runtimeBusy())throw Error('Wait for running agents before applying plugin changes');
     if(busy)throw Error('Another extension operation is in progress; retry Apply when it finishes');
@@ -472,7 +477,7 @@ export async function extensionManager(
     // queued for a subsequent reload and must not be removed by an older call.
     for(const [key,entry] of [...pending.entries()]){
       if(pending.get(key)!==entry)continue;
-      try{await control(entry.args,AbortSignal.any([entry.signal,lifetime.signal,AbortSignal.timeout(300000)]),userFetch);}
+      try{await control(entry.args,AbortSignal.any([entry.signal,lifetime.signal,AbortSignal.timeout(300000)]),userFetch,onMutation);}
       catch(error){errors.push(`${entry.args.action} ${entry.args.name} (${entry.args.scope}): ${String(error)}`);}
       finally{entry.forget();}
     }
@@ -537,8 +542,10 @@ export async function extensionManager(
       },
       'ui.press':async(event,$)=>{
         if(event.site!=='plugin-extension-manager-extensions')return;
-        if(event.key.startsWith('command:')){
-          const words=event.key.slice(8).trim().split(/\s+/);
+        const [route,scopedTarget,scopedName]=event.key.split(':');
+        if(route==='command'||route==='enable-installed'||route==='update-installed'){
+          const words=route==='command' ? event.key.slice(8).trim().split(/\s+/)
+            : ['/extensions',route==='enable-installed'?'enable':'update',scopedName,'--'+scopedTarget];
           const [,action='list',name,ref]=words.filter((word:string)=>!word.startsWith('--'));
           if(!['list','check-updates'].includes(action))await $.ui.view('extensions','Extensions',pendingManagementView(action,name),{site:'sidebar',size:.5,focus:true});
           const result=await managementResult($,'service.extension.control',{action,name,ref,scope:words.includes('--project')?'project':words.includes('--user')?'user':undefined,dependencies:words.includes('--dependencies')});
@@ -549,16 +556,22 @@ export async function extensionManager(
           await $.ui.view('extensions','Extensions',extensionView('check-updates',await managementResult($,'service.extension.control',{action:'check-updates'})),{site:'sidebar',size:.5,focus:true});return;
         }
         if(!event.key.startsWith('manage:'))return;
-        const name=event.key.slice(7);
+        const [,name,requestedScope]=event.key.split(':');
         const bundled=(await inventory()).find(plugin=>plugin.name===name)?.bundled;
+        const scope= requestedScope==='project'||requestedScope==='user'?requestedScope:installed()[name]?.scope??'project';
+        const isSelected = enabled().includes(name);
+        const managed = Boolean(installed()[name]);
+        const labels = {install:'Install inactive',enable:'Enable',disable:'Disable',update:'Update',rollback:'Restore previous version',remove:'Uninstall'};
+        const actions: (keyof typeof labels)[] = bundled ? ['install'] : isSelected ? ['disable','enable'] : ['enable','disable'];
+        if (managed) actions.push('update','rollback','remove');
         const form=await $.ui.form({title:`Manage ${name}`,fields:[
-          {id:'action',label:'Action',type:'select',value:bundled?'install':'enable',options:[...(bundled?['install']:[]),'enable','disable','update','rollback','remove'].map(value=>({value,label:value}))},
-          {id:'scope',label:'Scope',type:'select',value:installed()[name]?.scope??'project',options:[{value:'project',label:'This project'},{value:'user',label:'All my projects'}]},
+          {id:'action',label:'Action',type:'select',value:actions[0],options:actions.map(value=>({value,label:labels[value]}))},
+          {id:'scope',label:'Scope',type:'select',value:scope,options:[{value:'project',label:'This project'},{value:'user',label:'All my projects'}]},
         ],actions:[{id:'apply',label:'Apply'},{id:'cancel',label:'Cancel'}]});
         if(!form||form.action!=='apply')return;
-        const action=String(form.values.action),scope=String(form.values.scope);
+        const action=String(form.values.action),targetScope=String(form.values.scope);
         await $.ui.view('extensions','Extensions',pendingManagementView(action,name),{site:'sidebar',size:.5,focus:true});
-        const result=await managementResult($,'service.extension.control',{action,name:action==='install'?name+'@agent-compositor':name,scope});
+        const result=await managementResult($,'service.extension.control',{action,name:action==='install'?name+'@agent-compositor':name,scope:targetScope});
         await $.ui.view('extensions','Extensions',extensionView(action,result),{site:'sidebar',size:.5,focus:true});
       },
     },
@@ -567,5 +580,6 @@ export async function extensionManager(
   return { tool, plugin, userControl, applyPending, closePending, setUserRuntime:(busy:()=>boolean,fetcher:typeof fetch,acquire:(sessionId?:string)=> ((unchanged?:boolean)=>void)|undefined=()=>()=>{})=>{runtimeBusy=busy;userFetch=fetcher;acquireMutation=acquire;}, disabled, enabled,activationRestriction,activationScope,selectedPath,projectDirectory,
     boundDirectories:()=>enabled().flatMap(name=>{const path=selectedPath(name);return path?[path]:[];}),
     refresh:async()=>{states.user=await read(files.user);states.project=await read(files.project);},
+    setLoaded:(read:typeof loaded,errors:typeof loadErrors)=>{loaded=read;loadErrors=errors;},
     setAvailable:(read:typeof available)=>{available=read;} };
 }

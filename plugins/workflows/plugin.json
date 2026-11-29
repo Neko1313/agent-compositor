@@ -1,6 +1,6 @@
 {
   "name": "workflows",
-  "version": "1.6.1",
+  "version": "2.0.0",
   "description": "Dynamic background workflows with persistent stages, plus isolated JavaScript and Python scripts with journaled agent effects.",
   "trust": "trusted",
   "capabilities": [

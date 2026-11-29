@@ -1,6 +1,6 @@
 {
   "name": "mcp",
-  "version": "1.4.0",
+  "version": "2.0.0",
   "description": "MCP client for stdio, Streamable HTTP and legacy HTTP+SSE through the mcp_call gateway. Servers come from AGENT_MCP_CONFIG or <cwd>/.agent-compositor/mcp.json.",
   "trust": "trusted",
   "capabilities": [

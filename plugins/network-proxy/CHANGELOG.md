@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.0.0
+
+<!-- plugin-release:auto:start -->
+- run configured application in OpenTUI windows ([d158c10](https://github.com/Neko1313/agent-compositor/commit/d158c10942245428e3e08667d76dd1c4c315a044))
+- honor cancellation across setup forms ([7ab9c48](https://github.com/Neko1313/agent-compositor/commit/7ab9c4859f93f42af7135a672c3833941a3e7d83))
+- **BREAKING:** ship the next Compositor harness and Ink terminal ([dc824e2](https://github.com/Neko1313/agent-compositor/commit/dc824e2971fa58d306ba83aadde7471789858d4b))
+  the OpenTUI renderer selection has been removed.
+<!-- plugin-release:auto:end -->
+
 ## 1.2.0
 
 <!-- plugin-release:auto:start -->

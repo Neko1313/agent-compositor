@@ -1,5 +1,6 @@
 import {AgentDrafts} from './agent-drafts.js';
 import { agentHistory } from './agent-history.js';
+import { addGitWorktree } from './worker-worktrees.js';
 import type { SessionEvent } from '@agent-compositor/session';
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -49,6 +50,20 @@ type Factory = (
   channels: Channels
 ) => Promise<{ core: AgentCore; close: (signal?:AbortSignal) => Promise<void>; history:()=>Promise<SessionEvent[]>; reload?:()=>Promise<string> }>;
 const exec = promisify(execFile);
+
+/** Read the owning project's independent agent records without starting a manager. */
+export async function readAgentRecords(stateDir: string): Promise<RecordEntry[]> {
+  let records: unknown;
+  try {
+    records = JSON.parse(await readFile(join(stateDir, "agents.json"), "utf8"));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw error;
+  }
+  if (!Array.isArray(records)) throw new Error("Invalid agent registry");
+  return records;
+}
+
 export async function agentManager(
   cwd: string,
   factory: Factory,
@@ -56,13 +71,7 @@ export async function agentManager(
   stateDir = join(cwd, ".agent-compositor")
 ) {
   const file = join(stateDir, "agents.json");
-  const records: RecordEntry[] = await readFile(file, "utf8")
-    .then(JSON.parse)
-    .catch((e: any) => {
-      if (e.code !== "ENOENT") throw e;
-      return [];
-    });
-  if (!Array.isArray(records)) throw new Error("Invalid agent registry");
+  const records = await readAgentRecords(stateDir);
   const entries = new Map<string, RuntimeEntry>();
   const loading=new Map<string,Promise<RuntimeEntry>>();
   let pluginReloading=false;
@@ -346,21 +355,7 @@ export async function agentManager(
         await mkdir(join(stateDir, "worktrees"), {
           recursive: true,
         });
-        await exec(
-          "git",
-          [
-            "-c",
-            "core.hooksPath=/dev/null",
-            "worktree",
-            "add",
-            "-b",
-            branch,
-            "--",
-            directory,
-            "HEAD",
-          ],
-          { cwd:projectCwd, timeout: 30000, maxBuffer: 1000000 }
-        );
+        await addGitWorktree(projectCwd, directory, branch, 'HEAD');
       }
       const record: RecordEntry = {
         id,

@@ -2,7 +2,7 @@ import { chromium } from "playwright";
 import { spawn } from "node:child_process";
 import { mkdir, writeFile, unlink } from "node:fs/promises";
 import { resolve } from "node:path";
-if(process.env.VISUAL_EXECUTABLE)throw Error('The standard smoke requires its source ScriptedProvider. Use visual:windows for the controlled native Ink window gate, or an actual-app OpenTUI scenario.');
+if(process.env.VISUAL_EXECUTABLE)throw Error('The standard smoke requires its source ScriptedProvider. Use visual:windows or visual:workflows to check the installed Ink terminal.');
 const root = resolve(import.meta.dirname, "../..");
 const output = resolve(
   process.env.VISUAL_OUTPUT ?? resolve(root, "dist/visual-proof")
@@ -12,7 +12,8 @@ await unlink(resolve(output, "failure.png")).catch(() => {});
 let server, browser, page;
 const report = { checks: [], screenshots: [], errors: [] };
 let url = process.env.VISUAL_URL;
-try {
+const checkMcpProgress = process.env.VISUAL_MCP_PROGRESS === '1';
+async function run() {
   if (!url) {
     server = spawn("bun", ["tools/visual/server.mjs"], {
       cwd: root,
@@ -78,6 +79,95 @@ try {
     await page.screenshot({ path: resolve(output, name) });
     report.screenshots.push(name);
   };
+  async function mcpProgressScenario() {
+    const submit = async text => {
+      await click(5, 25);
+      await page.keyboard.type(text);
+      await waitText(`› ${text}`);
+      await page.keyboard.press('Enter');
+    };
+    await waitText('Describe your task');
+    await submit('Inspect live MCP progress');
+    await waitText('mcp_call · Reading local fixture · 1 / 3');
+    await screenshot('22-mcp-progress.png');
+    await writeFile(resolve(output, 'mcp-progress-release'), '');
+    try {
+      await waitText('The local fixture finished.');
+      await page.waitForFunction(() => {
+        const text = visual.text();
+        return text.includes('mcp_call · completed') && !text.includes('Reading local fixture');
+      });
+    } finally {
+      await unlink(resolve(output, 'mcp-progress-release')).catch(() => {});
+    }
+    await submit('Interrupt live MCP progress');
+    await waitText('mcp_call · Waiting for fixture input · 1 / 3');
+    const beforeResize = await page.evaluate(() => visual.frames);
+    await page.evaluate(() => visual.terminal.resize(48, 18));
+    await page.waitForFunction(beforeResize => {
+      const text = visual.text();
+      return visual.frames > beforeResize && visual.terminal.cols === 48 &&
+        text.includes('Waiting for fixture input') && text.includes('1 / 3');
+    }, beforeResize);
+    await page.evaluate(() => new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        subscription.dispose();
+        reject(Error('Terminal paint timeout'));
+      }, 5_000);
+      const subscription = visual.terminal.onRender(() => {
+        clearTimeout(timer);
+        subscription.dispose();
+        requestAnimationFrame(() => requestAnimationFrame(resolve));
+      });
+      visual.terminal.refresh(0, visual.terminal.rows - 1);
+    }));
+    await screenshot('23-mcp-progress-narrow.png');
+    await page.keyboard.press('Control+c');
+    await page.waitForFunction(() => {
+      const text = visual.text();
+      return text.includes('Interrupted') && !text.includes('Waiting for fixture input');
+    });
+    report.checks.push('Ink renders stdio MCP progress on its running tool row at full and compact widths and clears it on completion or Ctrl+C');
+  }
+  if (checkMcpProgress) {
+    await mcpProgressScenario();
+    return;
+  }
+  if (process.env.VISUAL_ADVISOR === '1') {
+    const submit = async text => {
+      const input = await page.evaluate(() => visual.text().split('\n').findIndex(line=>line.includes('›')));
+      if (input < 0) throw Error('Advisor fixture could not find the message input');
+      await click(5, input);
+      await page.keyboard.type(text);
+      await waitText(`› ${text}`);
+      await page.keyboard.press('Enter');
+    };
+    await waitText('Describe your task');
+    await submit('/advisor status');
+    await waitText('Advisor: off.');
+    await submit('/advisor');
+    await waitText('Advisor model');
+    await screenshot('advisor-picker.png');
+    await page.keyboard.press('ArrowRight');
+    await waitText('default ·');
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Enter');
+    await waitText('Advisor set to default.');
+    await submit('Review the proposed change');
+    await waitText('advisor · Consulting');
+    await screenshot('advisor-consulting.png');
+    await writeFile(resolve(output, 'advisor-release'), '');
+    await waitText('Advisor guidance verified');
+    await waitText('advisor · Reviewed');
+    await screenshot('advisor-reviewed.png');
+    await submit('/advisor off');
+    await waitText('Advisor is off.');
+    await submit('Continue independently');
+    await waitText('Working without the advisor');
+    await screenshot('advisor-off.png');
+    report.checks.push('Advisor commands toggle the tool and the terminal shows live consultation progress, completion and a subsequent turn without Advisor');
+    return;
+  }
   const todoRow = () =>
     page.evaluate(() =>
       visual
@@ -478,6 +568,9 @@ try {
   report.checks.push(
     "Marketplace list and disabled proxy status opened through terminal commands with their real plugin panes"
   );
+}
+try {
+  await run();
   if (report.errors.length) throw new Error(report.errors.join("\n"));
   const graphicsErrors = await page.evaluate(() => visual.graphics.stats.errors);
   report.errors.push(...graphicsErrors);

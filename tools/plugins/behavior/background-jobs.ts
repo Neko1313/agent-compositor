@@ -12,6 +12,21 @@ export function backgroundJobs(f:Fixture,b:Casebook){
  const create=async(config:any={},mode='notify')=>{await f.storage.configure('background-jobs.json',{mode});const provider=new ScriptedProvider([{text:'Completion checked'}]);const app=await f.app(config,provider);const core=app.createCore(async()=>true);const events:any[]=[];core.subscribe(e=>events.push(e));await core.start();return{app,core,provider,events};};
  const run=async(core:any,command='printf JOB_OK',timeoutMs=2000)=>{const r=await core.invokeTool('exec',{command,timeoutMs,background:true});assert.equal(r.ok,true,r.error);return r.output.shellId as string;};
  const subscription=async(core:any,id:string)=>{const r=await core.invokeTool('background_jobs',{action:'status',id});assert.equal(r.ok,true,r.error);return r.output as any;};
+ b.add(['command.intended','command.repeat'],async()=>{
+  const {core,provider}=await create();
+  await core.submit('/loop 5m Review local fixture notes');
+  assert.match(core.getMessages().at(-1)?.content??'',/^Scheduled task /);
+  for(let i=0;i<2;i++){await core.submit('/loop list');assert.match(core.getMessages().at(-1)?.content??'',/\*\/5/);}
+  assert.equal(provider.requests.length,0);
+ });
+ b.add(['command.unrelated','command.failure'],async()=>{
+  const {core,provider}=await create();
+  await core.submit('Review local fixture notes');
+  assert.equal(provider.requests.length,1);
+  await core.submit('/loop 7m Review local fixture notes');
+  assert.match(core.failure??'',/Choose an interval/);
+  assert.equal(provider.requests.length,1);
+ });
  b.add(['tool.success','process.success','hook.repeat','mutation.result','state.fresh'],async()=>{
   const{core,provider,events}=await create(),id=await run(core);await poll(async()=>(await subscription(core,id)).subscription?.delivery==='delivered');
   assert.equal(provider.requests.length,0);const output=await core.invokeTool('exec_output',{id});assert.equal((output.output as any).stdout,'JOB_OK');assert.equal((output.output as any).exitCode,0);

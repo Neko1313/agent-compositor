@@ -183,127 +183,23 @@ Text `input` data may include `paste: true` when the renderer can distinguish pa
 
 The acceptance test is behavioral: two renderers on the same event log must produce identical user-visible output. `@agent-compositor/renderer-ink` is the reference terminal implementation (Ink 8, grid state machine + React view); a web/desktop renderer can replace it without touching the core.
 
-### Native presentation profile
+The public agent `SessionPane` emits schema-valid grid messages. Its
+`declarePane(columns, rows)` dimension hints are integers between 1 and 10000.
+The renderer owns cell-grid operations, style mapping and terminal key
+translation. The host owns focus policy, event ordering and plugin state.
 
-Protocol 0.7 keeps the 0.6 cell messages compatible and adds an explicitly
-negotiated native presentation profile. Both peers advertise
-`native-presentation-v1` and `native-input-v1` in `hello.capabilities.elements`.
-An ordinary grid peer never receives native messages. The configured OpenTUI
-application uses this profile over an asynchronous JSONL-decoded message stream,
-including when the host and renderer share a process.
-
-| Direction | Message | Purpose |
-| --- | --- | --- |
-| host → renderer | `native-state` | Revisioned conversation, window, surface, layout, appearance and public-view data |
-| renderer → host | `native-input` | An identified input addressed to an opaque current port or a declared host control |
-| host → renderer | `native-receipt` | Accepted or rejected input admission, with optional controller ticket or navigation decision |
-| host → renderer | `native-media` | Separate bounded RGBA frames and cell dimensions for subscribed composer media |
-
-When both peers advertise `native-steer-v1`, a session may advertise `steer`
-as an optional method. A peer sends the `steer` operation only for an
-advertised session. Legacy peers never receive the new method or operation. `submit` and `steer` receipts reflect
-the Core admission result, which can arrive asynchronously after journal writes.
-The broker deduplicates in-flight input IDs; an unaccepted input remains editable
-in the frontend. Layout and other independent inputs remain available while a
-receipt is pending.
-
-The optional `native-pending-work-v1` capability adds a `pending` conversation
-state for admitted work waiting before a model turn. It lets the frontend show
-queued work and offer Stop while the Core is idle. Legacy peers receive the
-original strict snapshot without that field.
-
-The optional `native-session-restoring-v1` capability adds `restoring` while an
-interactive session switch is still starting. Peers without it retain the
-original strict snapshot; rejected input must remain recoverable.
-
-The optional `composer-media-status-v1` element adds selected-producer
-presentation (`label`, `alt`, `hasImage`) to `native-media` and an `expanded`
-flag to media subscription input. Both peers must advertise it before either
-new field is sent. A peer without the element keeps the original strict packet
-shape. This does not change the mandatory native profile or protocol version.
-Presentation labels and alt text are bounded to 512 characters; raster limits
-remain unchanged. Metadata is revisioned and revoked with the same connection
-epoch as pixels.
-
-An absent presentation is unknown, as with a legacy peer, rather than proof of
-a text-only producer. Only explicit `hasImage:false` describes that case. A
-normal unsubscribe drops cached RGBA; bounded presentation can remain for a
-later subscription on the same connection. Epoch and connection revocation
-clear both; renegotiating the optional capability clears presentation metadata.
-Hidden frontend components also release their pixel snapshot before reopening.
-
-A compact subscription receives presentation updates without RGBA frames and
-reports one visible status row with zero image columns. Any expanded subscriber
-keeps the selected producer's full image visibility; hidden subscriptions do
-not keep its clock running. Removing or unloading a replacement producer
-reports the newly selected producer's visibility before it resumes. Presentation
-is private frontend data, like raster frames, not a model message or public hook
-property.
-Without the optional element, a legacy host may still send RGBA to a compact
-frontend; the old protocol has no expanded/compact subscription distinction.
-
-The [schemas](../packages/protocol/src/native.ts) describe data only. The host
-retains Core objects, plugin functions, controller factories, private checkpoints
-and leases. A renderer is a trusted private presentation endpoint: visible
-selected-editor text and private request frames may cross this connection. They
-are not added to public `ui.render` props, model context or broadcast events.
-This profile does not expose a network server or grant an external peer access.
-
-Each connection has an epoch, each state has a monotonic revision, and each
-source identity has an opaque port. Replacing a source revokes its old port even
-when its visible window ID stays the same. Ordinary snapshot updates retain
-renderer-local widgets and subscriptions. A Core generation change also fences
-queued native input. The host remains authoritative for visibility, focus,
-navigation policy, declared actions, request IDs and permissions.
-For a current selected lease, key/text input is relative to its current view;
-an admitted same-lease mouse completion cannot discard the following paste just
-because it advanced the view revision. Field changes additionally require the
-current field ID. Mouse and declared-action inputs still require the exact
-painted revision. Future revisions, retired leases, replaced ports and input
-outside the focused normal-mode pane remain rejected. Main replacement revokes
-its descendant requests; independent managed request sources retain their own
-Core lifetime and port until they settle or their producer closes.
-
-Input IDs are monotonic within a connection. The broker retains the last 512
-receipts: an identical duplicate returns its original receipt, a changed payload
-with that ID is rejected, and older IDs outside the cache cannot run again.
-Acceptance means frontend admission; it does not claim that a tool, model turn or
-asynchronous controller task has finished. Controller tickets are acknowledged
-by later frame `inputRevision` values. The client maps those host tickets to
-local FIFO field changes so an intermediate frame cannot overwrite newer typing.
-Later keyboard/paste input waits for admission, not model completion. A rejected
-submission leaves its draft available; an accepted receipt cannot clear a newer
-draft or a replacement editor.
-
-Native host snapshots intentionally omit the built-in textarea's local draft,
-caret and undo stack. Native replay evidence therefore includes duplex protocol
-ordering and the real terminal input stream; host snapshots alone cannot replay
-all local editing. The unchanged grid profile retains the same-log acceptance
-rule above, including full/diff, flush, cursor, styling and raster fallback.
-
-The OpenTUI module exports `runOpenTuiRenderer` (also named
-`runOpenTuiWireRenderer`) for the grid `source`/`send` contract and
-`runOpenTuiNativeRenderer` for this negotiated application profile. The direct
-port-based `runConversationPrototype` remains a development fixture. Renderers
-clean up on EOF, abort, source failure or explicit stop without waiting forever
-for an uncooperative source iterator. The public agent `SessionPane` emits
-schema-valid grid messages; its `declarePane(columns, rows)` dimension hints
-must be integers between 1 and 10000 inclusive.
-
-The OpenTUI grid client can advertise `Raster` when native image output is
-selected; SIXEL also requires pixel geometry. tmux and screen use the grid
-fallback until image passthrough is implemented, including when
-`AGENT_GRAPHICS` explicitly requests a protocol. Explicit Kitty selection
-still permits the protocol before capability probing completes.
-
-Renderers own: cell-grid semantics (full/diff ops, scroll, cursor), style mapping to their toolkit, input key mapping. Renderers never own: focus policy for panes they didn't draw, event ordering, plugin state.
-
-Cell-grid text and titles are literal display data. Both grid renderers paint control,
+Cell-grid text and titles are literal display data. Ink paints control,
 unpaired-surrogate, bidirectional-control and line/paragraph-separator characters
-as visible `\uXXXX` text, including in titles. Raw grid state is preserved;
-cell text never becomes a terminal escape or an extra layout instruction.
-This shared display rule replaces the older Ink-only interpretation of control
-characters and prevents the two frontends from applying different text policies.
+as visible `\uXXXX` text, including in titles. Raw grid state is preserved.
+
+### Optional native presentation schemas
+
+`@agent-compositor/protocol` also exports the
+[protocol 0.7 native presentation schemas](../packages/protocol/src/native.ts)
+for independent clients. This profile requires both peers to advertise
+`native-presentation-v1` and `native-input-v1`. Its payloads include
+`native-state`, `native-input`, `native-receipt` and `native-media`. The
+bundled terminal UI uses the cell-grid protocol described above.
 
 ## Implementation status
 

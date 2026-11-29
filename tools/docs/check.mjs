@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {readFile, readdir} from 'node:fs/promises';
 import {resolve} from 'node:path';
 import {generate} from './generate.mjs';
-import {pages, pluginManifests, root} from './structure.mjs';
+import {pages, pluginManifests, root, workspacePackages} from './structure.mjs';
 
 await generate({check:true});
 const inventory=pages(), sources=new Set(inventory.map(page=>page.source));
@@ -13,7 +13,7 @@ for(const page of inventory)await readFile(resolve(root,page.source),'utf8');
 for(const entry of await readdir(resolve(root,'docs'),{recursive:true}))
   if(entry.endsWith('.md'))assert(sources.has(`docs/${entry}`),`Page missing from navigation inventory: docs/${entry}`);
 const coverage=JSON.parse(await readFile(resolve(root,'tools/docs/coverage.json'),'utf8'));
-const packageNames=(await readdir(resolve(root,'packages'))).sort();
+const packageNames=workspacePackages().map(({directory})=>directory).sort();
 assert.deepEqual(Object.keys(coverage.packages).sort(),packageNames,'Maintain documentation coverage for every package');
 for(const list of [...Object.values(coverage.packages),...Object.values(coverage.paths)]) {
   assert(list.length>0,'Documentation coverage must have targets');

@@ -4,6 +4,9 @@ import type { Tier } from "@agent-compositor/runtime";
 import { pluginMcpSourcesSchema } from "./mcp.js";
 import {pluginStandardSchema} from './standard.js';
 
+const workflowResourcePath = z.string().min(1).max(256)
+  .regex(/^(?:\.\/)?[A-Za-z0-9_-][A-Za-z0-9_.-]*(?:\/[A-Za-z0-9_-][A-Za-z0-9_.-]*)*$/);
+
 /**
  * The on-disk manifest: the runtime manifest plus loader fields.
  *
@@ -40,6 +43,8 @@ export const diskManifestSchema = manifestSchema.extend({
   mcpServers: pluginMcpSourcesSchema.optional(),
   /** Additional package-relative runtime resources retained in compiled bundles. */
   resources: z.array(z.string().min(1)).optional(),
+  /** Package-relative files or directories containing JavaScript workflow sources. */
+  workflows: z.union([workflowResourcePath, z.array(workflowResourcePath).min(1).max(64)]).optional(),
   /** chain tier for this plugin's hooks; default "user" */
   tier: z.enum(["prepend", "user", "append", "builtin", "core"]).optional(),
 });

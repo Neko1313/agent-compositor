@@ -59,9 +59,13 @@ gates for `marketplace_control` and `extension_control`.
 | PreToolUse | Can deny/ask; allow cannot override a host deny |
 | UserPromptSubmit | Can block and add additionalContext |
 | SessionStart, PostToolUse/Failure, Stop/Failure, SubagentStart/Stop, Pre/PostCompact | Mapped to application events; a Stop hook decision does not restart a completed turn |
+| InstructionsLoaded | Observes admitted instruction paths. The matcher selects `session_start`, `nested_traversal`, `path_glob_match`, or `include`. |
 | Native TypeScript / Ink UI | Runs in Compositor; requires a separate adapter for Claude Code |
 
 Compatibility is an explicit subset, not a complete Claude Code implementation.
+InstructionsLoaded receives source metadata without instruction text.
+Its command output cannot alter context or block the session. Compaction
+retains instruction context and does not generate a new load event.
 Agents, LSP, monitors/channels, userConfig, HTTP/prompt/agent/async hook handlers,
 MCP bundles, and unknown hook events are unsupported and produce loader errors.
 PreToolUse `updatedInput` blocks the action with an explanation rather than

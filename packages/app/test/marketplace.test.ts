@@ -266,6 +266,61 @@ describe("Claude-compatible marketplace", () => {
       mcpServers: { "portable-fixture": { command: "node" } },
     });
   });
+  it.each([true, false])("delivers instruction sources to native and Claude hooks (explicit reference: %s)", async reference => {
+    const { cwd, home, repo } = await fixture();
+    const root = join(repo, "plugins/portable");
+    await file(root, "observe.cjs", `
+      const fs = require('node:fs');
+      const input = JSON.parse(fs.readFileSync(0, 'utf8'));
+      fs.appendFileSync('instruction-events.jsonl', JSON.stringify(input) + '\\n');
+      console.log(JSON.stringify({continue: false, decision: 'block'}));
+    `);
+    await file(root, "hooks/hooks.json", JSON.stringify({
+      hooks: {
+        InstructionsLoaded: [{
+          matcher: "session_start|path_glob_match|include",
+          hooks: [{type: "command", command: 'node "${CLAUDE_PLUGIN_ROOT}/observe.cjs"'}],
+        }],
+      },
+    }));
+    await file(cwd, "agent-compositor.json", JSON.stringify({enabledPlugins: ["portable"]}));
+    await file(cwd, "CLAUDE.md", "PRIVATE_STARTUP_TEXT");
+    await file(cwd, "src/AGENTS.md", "PRIVATE_DIRECTORY_TEXT");
+    await file(cwd, ".claude/rules/scoped.md", "---\npaths: 'src/*.ts'\n---\n@../../guide.md");
+    await file(cwd, "guide.md", "PRIVATE_GUIDE_TEXT");
+    await file(cwd, "src/example.ts", "export const value = 1;");
+    const provider = new ScriptedProvider([
+      {toolCalls: [{name: "read", args: {path: "src/example.ts"}}]},
+      {text: "Turn completed."},
+    ]);
+    const app = await buildApp({cwd, env: {HOME: home}, provider, pluginDirs: [root]});
+    apps.push(app);
+    expect(app.pluginErrors).toEqual([]);
+    const core = app.createCore(async () => true);
+    const observed: string[] = [];
+    core.host.registerPlugin({name: "instruction-observer", version: "1.0.0", trust: "trusted"}, {
+      "instructions.loaded": event => { observed.push(event.reason); },
+    });
+    await core.start();
+    await core.submit(reference ? "Inspect @src/example.ts" : "Inspect the example file.");
+    expect(core.failure).toBeUndefined();
+    expect(provider.requests).toHaveLength(2);
+    expect(observed).toEqual(["session_start", "path_glob_match", "include", "nested_traversal"]);
+    expect(provider.requests[reference ? 0 : 1].messages.some(message => message.role === "system" && message.content.includes("PRIVATE_GUIDE_TEXT"))).toBe(true);
+    const raw = await readFile(join(cwd, "instruction-events.jsonl"), "utf8");
+    const logged = raw.trim().split("\n").map(line => JSON.parse(line));
+    const common = {hook_event_name: "InstructionsLoaded", cwd, session_id: core.sessionId, memory_type: "Project"};
+    const trigger = join(cwd, "src/example.ts"), rule = join(cwd, ".claude/rules/scoped.md");
+    expect(logged).toEqual([
+      {...common, file_path: join(cwd, "CLAUDE.md"), load_reason: "session_start"},
+      {...common, file_path: rule, load_reason: "path_glob_match", globs: ["src/*.ts"], trigger_file_path: trigger},
+      {...common, file_path: join(cwd, "guide.md"), load_reason: "include", trigger_file_path: trigger, parent_file_path: rule},
+    ]);
+    expect(raw).not.toContain("PRIVATE_");
+    const stored = await app.store.load(core.sessionId, cwd);
+    expect(stored.events.some(event => event.type === "instructions.loaded")).toBe(false);
+  });
+
   it("installs native API imports outside the host tree and isolates project installs", async () => {
     const { cwd, home, repo } = await fixture();
     const root = join(repo, "plugins/native-example");

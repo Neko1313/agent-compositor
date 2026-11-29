@@ -37,8 +37,6 @@ async function identity(binary,options){
     assert.equal(entry,join(root,'packages/app/src/bin.ts'),'Source mode requires the actual Compositor CLI entry');
     result.entry={path:entry,sha256:sha(await readFile(entry))};result.sourceFiles=[];
     for(const name of ['packages/app/src/bin.ts','packages/app/src/main.ts','packages/app/src/headless.ts','packages/app/src/build.ts','packages/app/src/agents.ts','packages/core/src/loop.ts','packages/hooks/src/hooks.ts','packages/hooks/src/exec.ts','packages/runtime/src/dispatcher.ts','packages/tools/src/resolvers.ts'])result.sourceFiles.push({path:name,sha256:sha(await readFile(join(root,name)))});
-  }else{
-    const renderer=join(dirname(path),'node_modules/@agent-compositor/renderer-opentui/index.js');result.renderer={path:renderer,sha256:sha(await readFile(renderer))};
   }
   if(options.archive){assert.equal(sha(await readFile(options.archive.path)),options.archive.sha256,'Canonical archive identity');result.archive={path:resolve(options.archive.path),sha256:options.archive.sha256};}
   return result;

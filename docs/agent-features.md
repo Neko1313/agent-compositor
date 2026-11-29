@@ -13,6 +13,7 @@ shared service events and tool.call let other handlers replace them.
 | Code and conversation history | `/checkpoints`, `/restore <id> code\|conversation\|both`, `/rewind` |
 | Change review | `/review [id]`, Keep change / Revert file buttons |
 | Independent agents | `/agents`, `/agents create <name>`, `/agents create-shared <name>` |
+| Background subagent tasks | `task` with `runInBackground`, `/tasks`, `task_control` |
 | Message an agent | `/agents send <id> <prompt>` or click its pane and type |
 | Agent controls | `/agents stop <id>`, `/agents archive <id>`, `/agents merge <id>` |
 | Main conversation | `/chat` restores/focuses it; Alt+Enter opens a view; `/agents parent` resets agent targeting |
@@ -21,18 +22,65 @@ shared service events and tool.call let other handlers replace them.
 | Models | `/model`, `/model <profile-or-model>` |
 | Usage and cost | `/usage`, `/cost` |
 | Human decisions | `ask_user`, `ask_questions` |
+| Plan review before implementation | `/plan`, `enter_plan_mode`, `exit_plan_mode` |
 | Web | `web_fetch`, `web_search` |
 | Code | `glob`, `grep`, `code_query` through Callix |
 | Isolated Python | `run_python`, `workflow` through Monty |
-| MCP / workflows | `/mcp`, `/workflows` |
+| MCP / workflows | `/mcp`, `/workflow <goal>`, `/workflows`, `/effort ultracode` |
 | Sessions | `/history`, `/sessions`, `/resume`, `/fork`, `/rename`, `/archive`, `/unarchive` |
 
 ## Interactive plugin management
 
 The terminal plugin manager supports catalog search, scoped inactive install,
-explicit enable, update checks and deferred application while the agent works.
+explicit enable, update checks and automatic application once running work finishes.
 Agent questions and approvals stay docked while other windows remain usable.
 See [the management flow](../packages/app/README.md#manage-plugins-while-the-agent-works).
+
+## Plan review
+
+With the [Plan Mode plugin](../plugins/plan-mode/README.md) enabled, ask the
+agent to plan first or enter planning yourself with `/plan`. The agent explores
+the project and submits the finished proposal for review in Ink or the web app.
+Approve to begin implementation or decline to stay in planning.
+
+## Background subagent tasks
+
+Ask the main agent to delegate an independent part of the job in the background.
+Roles with `background: true` also launch in the background when selected through
+`task` in Ink, the plain REPL or the configured Web host.
+The main agent gets a task ID and can keep working in the conversation. When the
+worker completes, the conversation receives a follow-up from the harness.
+The agent reads results with `task_control`. In Ink, `/tasks` lists the work,
+`/tasks status <id>` reads a result and `/tasks stop <id>` stops a worker.
+`/tasks review` lists pending worker requests,
+and `/tasks review <id>` opens the next request from that worker. The main editor
+stays available until you open a request. The configured web client shows the
+same tasks alongside the chat. Use **View result** for finished output and
+**View details** for a stopped or failed task. **Review requests** opens a
+running worker's questions and approvals.
+Stopping a task closes its pending requests.
+
+To continue a worker with a saved checkpoint, use `/tasks continue <id> <instructions>`
+in Ink or open the task in Web and fill in **Follow-up instructions**. The agent
+can also pass `resumeFromTaskId` and `prompt` to `task`. The follow-up starts from
+the saved worker conversation and gets its own task ID. Use that new ID for
+background status, stop and review. Plan assignments keep their original owner
+across continuations and session restarts. SDK summaries and AG-UI task results
+include `planOwnerId` for a continued run. Use `planOwnerId` when assigning plan
+tasks to that worker, or `id` for an original run. Only one background run for
+the same plan owner can be active at a time.
+
+Pass `isolation: "worktree"` to `task` from a Git checkout for a separate
+copy of committed `HEAD`. A configured subagent role can also require this
+isolation. It works for awaited and background tasks. From a
+subdirectory, the worker starts in the corresponding directory in the new copy.
+That directory must exist in `HEAD` and defines the worker's file workspace.
+The host removes clean checkouts and retains changed ones for inspection.
+The awaited result or `task_control` status includes the retained checkout
+path and branch. For a background task this detail survives session replay,
+including when stopping a worker leaves changes. Worktree tasks use a
+separate checkout and do not produce conversation checkpoints for
+`resumeFromTaskId`.
 
 ## Auto review
 
@@ -193,7 +241,8 @@ to the parent.
 Create makes an `agent/<uuid>` branch and worktree from HEAD under
 `.agent-compositor/worktrees/<uuid>`. Create-shared uses the current working tree:
 conversations are separate, but files are shared. Uncommitted changes in the main
-working tree are not copied to a new worktree.
+working tree are not copied to a new worktree. An isolated agent loads
+project instructions and file references from its own checkout.
 
 Click an agent pane to use its own Reply field. Alt+i focuses the main message
 editor and resets agent targeting; its draft is separate from each Reply field.
@@ -209,12 +258,10 @@ agents disappear from conversation tabs and their panes close.
 
 Ctrl+C in the selected pane stops that agent. Stop cancels the current request
 and queued work. Ink queues approvals and questions from multiple agents;
-cancellation removes a waiting dialog. OpenTUI gives delegated and managed
-agents separate private request windows using each producer's selected
-controllers. Independent managed input survives Main resume, while Main's old
-descendants are cancelled. Archive closes the selected agent's pending input
-before waiting for its run, then removes its conversation and activity panes.
-See [request ownership](02-ui.md#experimental-opentui-application-frontend).
+cancellation removes a waiting dialog. Each request uses the producing Core's
+selected controller. Archive closes the selected agent's pending input before
+waiting for its run, then removes its conversation and activity panes.
+See [request ownership](02-ui.md#request-ownership).
 Panes and conversations are restored
 after restart; unfinished actions are not replayed automatically. Archive retains
 the worktree and files. Merge requires a finished agent and committed changes;
@@ -325,6 +372,31 @@ selected with oauth.allowLocalhost for development.
 
 Device flow follows [RFC 8628](https://www.rfc-editor.org/rfc/rfc8628).
 
+## Advisor
+
+Use `/advisor` to open the model picker in the terminal or show the current
+selection and configured profiles in line-based and headless sessions.
+Use `/advisor review` to select a profile named `review`, or `/advisor off` to
+disable consultations. Create the profile in **Settings** first. An exact
+model ID also works if it maps to a single profile. The selection is saved for
+this project. Set `advisorModel` in configuration for a default or pass
+`--advisor review` at startup to override the saved selection for that launch.
+For the browser session, start with `compositor --serve --advisor review`.
+
+When enabled, the working model can call the zero-argument `advisor` tool before
+a difficult decision, when it gets stuck, or before declaring a task finished.
+The terminal shows progress and the consultation outcome. The advisor receives
+the current task and bounded recent transcript excerpts, including tool calls
+and results. It receives text only. Enabling a profile authorizes those excerpts
+to be sent to its provider.
+
+Consultations use the advisor profile's connection and count against the
+session's normal model usage and token budgets. Each turn can start up to three
+consultations, one at a time. The advisor can return advice only. If the provider
+fails or times out, the working model can continue using its own evidence.
+Tool allowlists and permission rules apply to the `advisor` tool. Projects with
+an explicit `enabledPlugins` list must include the `advisor` host capability.
+
 ## Web and default integrations
 
 `web_fetch` reads HTTP(S) text/HTML/JSON with a 15-second deadline and 1 MB limit;
@@ -391,10 +463,18 @@ queue for new `workflow_run` runs: default `completion:"wake"` resumes the
 originating parent after completion/failure, `"notify"` only notifies the user,
 and `"none"` stays silent. Workers continue independently of an interrupted
 foreground turn; automatic parent continuation waits until the user continues.
+The plugin handles saved templates, session orchestration and literal script
+compilation in separate modules. The same run registry also manages background
+JavaScript, with an isolated interpreter and a journal that replays completed
+worker effects by run ID. All workflow workers use the selected provider and
+the host's permission rules.
 
 The default harness now supplies base instructions through
 `service.agent.instructions`: inspect project evidence, choose tools from their
 schemas, execute authorized work, verify changes and report concrete blockers.
+The coding preset matches named tool guidance to the actual tools supplied to
+the current turn. Restricted subagents get guidance for their own tool set.
+The app adds the skill index when the `skills` tool is available.
 Project instructions and skill descriptions remain separate system context.
 Override the service in a plugin, or configure `behavior.json` with
 `{"instructions":"..."}`. `agent.baseInstructions=false` disables the default;
@@ -408,6 +488,30 @@ current conversation and saved plan. Subagents inherit project instructions and
 have separate plans and fresh context budgets.
 
 Both `task_plan` and `todo` accept `running` or `in_progress` for active work.
+
+For a plan with individually addressable items, use `task_list` to inspect
+the current session plan, `task_create` to add a pending item, `task_get` for
+its description and dependencies, and `task_update` to change status, owner,
+metadata or dependencies. `task_list` shows outstanding blockers. Completed
+blockers still appear in the full graph from `task_get`. Deleting a task also
+removes its dependency references, and a cyclic dependency is rejected.
+The session journal restores IDs and tasks on resume. Clearing the session
+clears this plan. These tools record plan state and do not start workers.
+Delegated workers with plan tools use the owning session's plan and journal.
+Setting an unowned item to `in_progress` records the worker as its owner.
+An authorized worker with `task_get` receives its current open assignment IDs,
+statuses and blocker flags on subsequent model requests. This context updates
+as assignments change and stays outside the transcript. Use `task_get` for
+descriptions and the full dependency list.
+Clearing the plan revokes access from workers started before the clear.
+Independent conversations each own their plan.
+
+Ink opens a live plan pane with `/plan-tasks`. The configured web host displays
+the same summary above the composer once the plan has items. SDK hosts can
+read `AgentCore.listPlanTasks()` and subscribe to `plan.tasks.updated` after
+committed changes. AG-UI advertises `features.planTasks`, serves its authorized
+summary at `GET /ag-ui/plan-tasks`, and sends
+`compositor.plan.tasks.updated` in the active run stream.
 Plans normalize/persist this as `running`; Todo results and service payloads use
 `in_progress`. Pending/completed states keep their meaning, and plan-only
 `blocked` is not a Todo status. Unsupported states remain errors. Either active
@@ -586,13 +690,23 @@ model must substitute real returned values. Plugins can override guidance with
 `ToolSpec.usage: {when, avoid?, examples: [{purpose, args}]}`. Guidance is not
 copied into every repeated declaration. Existing `service.agent.instructions`
 and materialized Harness² `toolguide.md` remain ways to tune general behavior.
+Use `tool_help` with `query` to search names and guidance before looking up an
+exact name. A project can set `"agent": {"deferredTools": ["mcp_call"]}` in
+`agent-compositor.json` to send selected schemas on demand. Search returns up
+to ten matches without loading them. Look up `{"name":"mcp_call"}` to load
+the schema, then use the tool in a later model step during the same turn. Each
+turn starts with a fresh selection. The setting applies to model requests in
+terminal, headless and web sessions. Direct user tool operations use the
+effective tool set and ordinary permissions. Sessions without `tool_help`
+keep their configured schemas visible.
+
 For a proposed call, `tool_help` can also preview current rule/session-approval
 decisions without executing or requesting approval. This never grants permission;
 real execution rechecks guards and review. See [permission previews](core-customization.md#permission-previews).
 The default policy favors narrow read/search, guarded edits, bounded delegation,
 minimal polling and stopping equivalent retries after a permission denial. The coding
 preset also requires a recognized successful check after the latest built-in
-write/edit before ordinary completion, without requiring a task plan. Starting a
+file mutation before ordinary completion, without requiring a task plan. Starting a
 background test does not count as completion; inspect its finished output.
 See [coding completion checks](core-customization.md#coding-completion-checks)
 for opt-out, replacement policies and explicit limitations.
@@ -613,7 +727,7 @@ Clients must follow `nextCursor` before `nextOffset`. Only after the character
 window finishes does `nextOffset` expose the next line page. Do not assume a
 requested line range fits in one result. This changes the default for long lines
 and large explicit ranges; consumers that previously used only line pagination
-must handle `nextCursor`. The underlying `service.file.read` input is unchanged.
+must handle `nextCursor`.
 Use targeted search to locate relevant sections instead of repeatedly reading
 a large file from its start. The edit anchor covers exactly the
 returned content, including on later pages. Ordinary source is presented to the model with
@@ -625,9 +739,60 @@ preview itself is not guarded source. See the
 [search-to-edit workflow](../plugins/callix/README.md) for fields and limits.
 The model-facing schema matches these existing
 runtime bounds. Invalid pagination is rejected with a clear error before path
-access, without normalizing zero to one. Missing-file and directory errors retain
-the underlying error and explain how to discover a real file. No read failure
-creates a replacement file or changes workspace grants.
+access, without normalizing zero to one. An offset past the end returns empty
+content and the actual line count, omits the edit anchor, and tells the model
+which offsets it can use. A trailing newline still defines an empty final line.
+The native reader accepts regular UTF-8 text files up to 2 MiB. It reads a
+bounded snapshot from the opened file and asks for a retry if the file changes
+during the read. Missing-file and directory errors explain how to discover a
+real file. No read failure creates a replacement file or changes workspace grants.
+
+For a workspace screenshot or plot, pass its path to `read` without
+pagination or set `format: "image"`. The native reader identifies PNG and
+JPEG by file signature. Limits are 512 KiB and 2048 pixels per side. The
+result reports the MIME type, width, height, byte count and SHA-256, with no
+text edit anchor. Use `format: "text"` to require UTF-8 text.
+Anthropic and OpenAI Responses attach the image to the model's tool result.
+The Chat Completions and Gemini adapters send the description. The ordinary
+workspace read rules still apply.
+
+For a Jupyter v4 notebook, use `read` with `format: "notebook"`. The rendered
+source labels each cell with its 1-based position, type and ID when present.
+This view omits stored outputs and attachments and does not execute cells.
+`offset` and `limit` count cells, with 12 cells per window by default. The
+`notebook` metadata reports the total cell count and the selected window
+before character pagination. Use `nextCursor` with the same path to finish
+that window, then call `read` with `format: "notebook"` and `offset: nextOffset`
+for the next cell window. `totalLines` still counts lines in the original JSON.
+Use `format: "text"` or omit the format to read the raw JSON with an edit anchor.
+
+Use `format: "notebook-outputs"` to inspect saved execution results. This view
+shows stdout, stderr, plain-text display values, errors and tracebacks. It
+includes the stored execution count when available. Rich MIME entries such as
+HTML and images are listed by type. The view does not load attachments, render
+rich data, or execute the notebook. The same cursor and cell-window limits
+apply. Use the same format for the next window. Saved results describe an
+earlier execution and cannot verify a code change.
+
+To inspect a saved graph, use `read` with `format: "notebook-image"`,
+`offset` for the cell number, and `output` for the number shown by
+`notebook-outputs`. Both are 1-based and default to 1. A call returns one PNG
+or JPEG up to 512 KiB and 2048 pixels per side. Anthropic and OpenAI Responses
+send it to a vision-capable model within the tool result. Chat Completions and
+the Gemini adapter return the textual description. The caller-facing result
+contains the selected cell, output number and MIME type. Model-turn images
+are retained in the session journal so the conversation can be resumed.
+
+`notebook_edit` replaces, inserts or deletes a Jupyter cell through the
+same permissions as `edit`. Pass the notebook path and copy
+`notebook.snapshotHash` into `expectedHash`. Select the cell by its ID
+(`cellId`) or its 1-based position (`cell`). Insert places a new cell after
+the selection, or at the beginning if you omit the selector. For insert, supply
+`cellType` and the complete `source`. Replace also takes complete source and
+can optionally change the cell type. Delete takes only the selector. Updating
+code clears that cell's stored outputs and execution count. The tool edits
+existing Jupyter v4 files up to 2 MiB and does not execute cells. Read the
+notebook again after every mutation to get the current hash and positions.
 
 The native model-facing `edit` tool requires `target`, `oldText` and `newText`.
 For a guarded edit, copy the `editRef` from `read` or `code_query read_symbol`
@@ -719,6 +884,29 @@ from their tool name. Plan mode accepts verified read-only exec calls and keeps
 mutations denied. Prefer narrow native search/read tools when they avoid large
 shell output, even when a shell read no longer needs confirmation.
 
+### Linux Shell isolation
+
+Set `agent.shellSandbox` to `"bubblewrap"` to isolate the built-in `exec` in
+foreground and background runs. A launcher can set
+`AGENT_SHELL_SANDBOX=bubblewrap` to override project configuration for the host.
+The default remains `off`. Linux requires `/usr/bin/bwrap` with
+`--bind-fd`, `--disable-userns` and support for user namespaces. A launcher
+failure ends the command without a host-shell retry.
+
+The process sees the attached workspace containing its `cwd` at its normal
+path and can write there if the host permissions allow it. System binaries and
+libraries are mounted read-only. The process receives a temporary home and
+`/tmp`, a minimal environment and a separate IP network namespace. Other
+workspaces, the host environment and home, and known Compositor storage paths
+outside the selected workspace are absent. Known storage directories inside
+the workspace are masked. Files already in the selected workspace, including
+credentials and filesystem Unix sockets placed there, are part of its contents.
+
+Tool approval still applies. This setting covers the built-in Shell resolver
+in CLI, AG-UI and SDK sessions. Other tool families and trusted plugin code
+have their own execution policies. Embedders can set
+`AgentCoreOptions.shellSandbox` to select the same launcher.
+
 Assistant Markdown is parsed before wrapping. The default view supports inline
 strong/emphasis/code/links, headings, nested lists/tasks, quotes, GFM tables and
 fenced code, including partial streaming input. Raw HTML is not executed and
@@ -727,6 +915,10 @@ and theme; code remains literal. Plugins can still replace the conversation via
 `ui.render`. Styled spans share a constrained Ink text row, avoiding independent
 layout shrink during terminal resize. Ctrl+J/LF stays a draft newline even when
 coalesced with text; Enter/CR submits, and bracketed paste stays separate.
+When the viewport scrolls, the presentation layer retains matching painted
+rows from its previous viewport. In-process Ink rendering reuses their cell
+and style segments at the new positions. Diff writes copy a retained row
+before changing it, and raster overlays apply their own cell masks.
 
 Native mouse pointers depend on terminal support for OSC 22. GNOME Terminal/VTE
 does not implement it; hover title/border highlighting and controls work without
@@ -758,6 +950,78 @@ candidate and thinking tokens. This integration does not create/manage explicit
 Google cache resources or incur their storage fees automatically. That is a
 separate lifecycle API, not an Anthropic `cache_control` parameter. See
 [Google context caching](https://ai.google.dev/gemini-api/docs/caching).
+
+## Language servers
+
+Enable semantic navigation with a trusted stdio language server. Put an array
+of server definitions in `$AGENT_HOME/language-servers.json`, or
+`~/.agent-compositor/language-servers.json` when `AGENT_HOME` is unset.
+Restart the application after changing this file. For example, with clangd
+installed at `/usr/bin/clangd`:
+
+```json
+[
+  {
+    "command": "/usr/bin/clangd",
+    "args": ["--background-index=false"],
+    "extensions": [".cc", ".cpp", ".h"],
+    "languageId": "cpp"
+  }
+]
+```
+
+The same `lsp` tool is available in CLI and configured AG-UI sessions.
+Use `tool_help` with `{"name":"lsp"}` for the arguments. The tool supports
+definition, implementation, references, hover, document and workspace symbols,
+call hierarchy, and file diagnostics where the server implements the operation.
+It accepts 1-based lines and UTF-16 columns. Locations use paths relative to
+the returned workspace root. Use the standard file tools to read or edit those
+locations. Call hierarchy lookups require a position that identifies a single
+item. Diagnostics use the server's pull API when available and otherwise wait
+up to three seconds for the server to publish diagnostics.
+
+Navigation reuses one process per language server and attached workspace in
+each Core. Requests to that process run in order, and each opens and closes a
+fresh, policy-authorized UTF-8 snapshot of up to 256 KiB. A tool instance holds
+up to four processes and evicts idle processes after 60 seconds or to admit
+another workspace. Closing or clearing the Core, detaching a directory or
+reloading plugins releases its processes. A timed-out or cancelled active
+request discards its connection. Startup and the query each have a 20-second
+default deadline after admission.
+
+After a crash, the next navigation request can start a replacement.
+`maxRestarts` defaults to three, and `restartOnCrash: false` disables crash
+recovery for the cached server. Reload resets the cache and recovery counters.
+An explicit diagnostics query starts a fresh process so delayed, unversioned
+notifications from an earlier request cannot be mistaken for current results.
+Successful `edit` and `write` calls can attach up to eight errors or warnings
+from the configured server as `lspDiagnostics`. The automatic query checks
+existing LSP and file-read permissions and has a 1.2-second deadline. It checks
+the resulting file hash before the request and again before returning
+diagnostics. Edits and writes remain successful if the server is unavailable,
+the deadline passes or the snapshot changes. Set `diagnostics: false` in the
+server definition to disable this feedback while retaining manual queries.
+Results include at most 40 items. Navigation locations outside the selected
+workspace or in files that cannot be snapshotted under read policy are omitted.
+Workspace-wide results depend on the server's index and grow as it warms.
+For a built-in alternative for code navigation, see
+[Callix](../plugins/callix/README.md).
+
+Language servers are trusted native programs that can access the workspace and
+the filesystem and network available to the operating-system user. Choose
+servers and startup arguments that you trust with the checkout. The tool uses
+a reduced environment, accepts explicit environment values from the server
+definition, and spawns without a shell. Server edit requests are refused.
+Enabled Claude plugins can supply stdio servers. Explicit host bindings win
+an extension conflict, followed by the first active plugin in name order.
+Reload updates plugin-provided bindings in idle sessions.
+[Plugin server format](plugin-standard.md#claude-plugin-language-servers)
+
+SDK hosts can provide `BuildAppOptions.languageServers` or register
+`createLspTool(servers)` from `@agent-compositor/tools` in an `AgentCore`
+composition with the standard `read` tool. An explicit empty list disables
+home-file discovery. Activated plugins still contribute server declarations
+to a configured app, including apps built with fixed settings.
 
 ## Human choices and questionnaires
 
@@ -854,6 +1118,14 @@ available. Session files remain in the existing project-scoped home storage.
 require an interactive terminal. Explicit `--resume <id>` keeps working for TUI
 and headless runs. Ambiguous/missing IDs report an error instead of switching.
 
+`compositor --continue` (or `-c`) reopens the latest saved conversation for
+the current project or the project selected with `--cwd`. It excludes archived
+conversations and sessions registered to the project's independent agents.
+It keeps the original session ID and works in the terminal UI, plain mode and headless
+mode. For example, `compositor -c -p "Review the last change"`
+sends a single follow-up to that conversation. If there is no eligible session,
+startup reports an error. Use only one of `--continue`, `--resume` and `--history`.
+
 Catalog 0.16 adds a reusable optional `UiTextView.input` field (`id`, `value`,
 `placeholder`) and `ui.change {site,id,value}` for editable plugin views. Text
 and Backspace/Delete/Ctrl+U edit the local field; keys such as Enter, arrows and
@@ -870,7 +1142,7 @@ agent works. CPU/Memory tabs plot real process samples with labeled scales and
 current RSS/heap values. System CPU and System memory show OS-reported host
 counters; system non-free memory may include cache and container limits can differ.
 The optional Graphics control adds a raster plot while
-keeping the numeric text chart; OpenTUI reveals it when enabled. The plugin
+keeping the numeric text chart. The plugin
 adds no model tool; opening, sampling and switching charts send no model request.
 Pause/Resume, Sample now and Clear history work independently of agent execution.
 Closing or hiding the window stops sampling; reopening retains this process's

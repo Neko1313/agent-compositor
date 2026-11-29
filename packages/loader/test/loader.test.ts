@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -46,6 +46,40 @@ it('rejects immediate command metadata without an executable owner handler',asyn
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 describe("PluginLoader / disk discovery", () => {
+  it('rejects ambiguous workflow selectors and resources outside the package', async () => {
+    const duplicate = pluginDir(dir, 'ambiguous');
+    const outside = join(dir, 'outside.js');
+    const escaped = pluginDir(dir, 'escaped');
+    mkdirSync(join(duplicate, 'templates'));
+    writeFileSync(join(duplicate, 'review.js'), "return 'one';");
+    writeFileSync(join(duplicate, 'templates', 'review.js'), "return 'two';");
+    writeFileSync(outside, 'return 0;');
+    symlinkSync(outside, join(escaped, 'review.js'));
+    writeFileSync(join(duplicate, 'plugin.json'), JSON.stringify({
+      name: 'ambiguous', version: '1.0.0', workflows: ['templates', 'review.js'],
+    }));
+    writeFileSync(join(escaped, 'plugin.json'), JSON.stringify({
+      name: 'escaped', version: '1.0.0', workflows: 'review.js',
+    }));
+    const report = await new PluginLoader(host, { dirs: [dir] }).loadAll();
+    expect(report.loaded).toEqual([]);
+    expect(report.failed.map(issue => issue.reason)).toEqual(expect.arrayContaining([
+      expect.stringContaining('Duplicate plugin workflow name: review'),
+      expect.stringContaining('Plugin path escapes root'),
+    ]));
+  });
+
+  it('rejects a metadata selector that would take over another workflow filename', async () => {
+    const root = pluginDir(dir, 'renamed');
+    mkdirSync(join(root, 'workflows'));
+    writeFileSync(join(root, 'plugin.json'), JSON.stringify({ name: 'renamed', version: '1.0.0', workflows: 'workflows' }));
+    writeFileSync(join(root, 'workflows', 'a.js'), "export const meta = { name:'b', description:'First' }; return 1;");
+    writeFileSync(join(root, 'workflows', 'b.js'), "export const meta = { name:'c', description:'Second' }; return 2;");
+    const report = await new PluginLoader(host, { dirs: [dir] }).loadAll();
+    expect(report.loaded).toEqual([]);
+    expect(report.failed[0]?.reason).toContain('Duplicate plugin workflow name: b');
+  });
+
   it.each(["tools.ts", "tools.js"])("loads and reloads a tools-only plugin from %s", async toolsEntry => {
     const root = pluginDir(dir, "toolbox");
     writeFileSync(join(root, "plugin.json"), JSON.stringify({ name: "toolbox", version: "1.0.0", trust: "trusted" }));

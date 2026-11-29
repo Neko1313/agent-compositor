@@ -34,16 +34,10 @@ For terminal behavior, follow
 [evaluation guidance](evals.md) for scripted versus live model evidence and
 [plugin certification](plugin-testing.md) for extension release requirements.
 
-The Node 26 CI job also runs `npm run visual:opentui-app`,
-`npm run visual:opentui-managers`, `npm run visual:opentui-navigation`,
-`npm run visual:opentui-cancellation`, `npm run visual:opentui-requests` and
-`npm run visual:opentui-controllers`, the remaining configured-application
-scenarios in the bench guide, and `npm run visual:opentui-wire` with Chromium.
-Native release jobs repeat the application checks against a relocated archive's
-executable on each declared platform. The public grid API check instead loads
-that archive's exact renderer module through `VISUAL_RENDERER_MODULE`.
-Reports retain terminal captures and executable/module identities. Scenarios use
-isolated profiles and local fixtures; no live API key or paid request is required.
+The Node 26 CI job runs `npm run visual:check`, `npm run visual:workflows`
+and `npm run visual:ink-background` with Chromium. Release jobs run
+`npm run release:smoke` and verify the Ink workflow view against the relocated
+executable. These scenarios use isolated settings and local fixtures.
 
 ## Update documentation with behavior
 

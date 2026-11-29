@@ -1,4 +1,5 @@
 import type {HooksApi} from '@agent-compositor/hooks';
+import {manageSchedules,startScheduler,stopScheduler,stopSchedulers} from './scheduler.js';
 type Metadata={id:string;done:boolean;exitCode:number|null;reason:string;durationMs:number};
 type Subscription={id:string;mode:'wake'|'notify';delivery:'pending'|'delivered'|'unsubscribed'|'failed'|'unavailable';error?:string;job?:Metadata;delivering?:boolean};
 type Session={items:Map<string,Subscription>;loaded:boolean;loading?:Promise<void>;saving?:Promise<unknown>;closed:boolean};
@@ -42,10 +43,15 @@ async function start(_:unknown,$:HooksApi){
  for(const job of jobs){const item=session.items.get(job.id);if(item?.delivery==='pending')await complete(session,item,job,$);else if(!item&&!job.done&&settings.autoSubscribe)await subscribe(job.id,settings.mode,session,$);}
  await save(session,$);
 }
-export async function dispose(){for(const session of sessions.values())session.closed=true;await Promise.allSettled([...sessions.values()].map(s=>s.saving));sessions.clear();}
+export async function dispose(){for(const session of sessions.values())session.closed=true;await Promise.allSettled([stopSchedulers(),...[...sessions.values()].map(s=>s.saving)]);sessions.clear();}
 export default{
- 'session.start':(_:unknown,$:HooksApi)=>observe($,()=>start(_,$)),'session.reload':(_:unknown,$:HooksApi)=>observe($,()=>start(_,$)),
- 'session.end':async(_:unknown,$:HooksApi)=>{const session=await state($);session.closed=true;session.items.clear();await save(session,$);},
+ 'session.start':async(_:unknown,$:HooksApi)=>{await Promise.all([observe($,()=>start(_,$)),observe($,()=>startScheduler($))]);},
+ 'session.reload':async(_:unknown,$:HooksApi)=>{await Promise.all([observe($,()=>start(_,$)),observe($,()=>startScheduler($))]);},
+ 'session.end':async(_:unknown,$:HooksApi)=>{await stopScheduler($.session.id);const session=await state($);session.closed=true;session.items.clear();await save(session,$);},
+ 'service.scheduled.tasks':async(input:unknown,$:HooksApi)=>{
+  try {return{value:await manageSchedules(input,$)};}
+  catch(error){return{deny:error instanceof Error?error.message:String(error)};}
+ },
  'tool.result':async(e:any,$:HooksApi)=>{if(e.tool!=='exec'||!e.ok||!e.output?.started||typeof e.output?.shellId!=='string')return;await observe($,async()=>{const settings=await config($);const session=await state($);session.closed=false;if(settings.autoSubscribe)await subscribe(e.output.shellId,settings.mode,session,$);});},
  'shell.completed':(job:Metadata,$:HooksApi)=>observe($,async()=>{const session=await state($);if(session.closed)return;let item=session.items.get(job.id);if(!item){const settings=await config($);if(!settings.autoSubscribe)return;item=await subscribe(job.id,settings.mode,session,$);}await complete(session,item,job,$);}),
  'service.background.jobs':async(e:any,$:HooksApi)=>{try{

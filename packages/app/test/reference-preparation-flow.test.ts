@@ -1,5 +1,5 @@
 import { afterEach, expect, it } from "vitest";
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ScriptedProvider, type CompletionRequest, type ModelProvider, type ProviderEvent } from "@agent-compositor/core";
@@ -98,4 +98,41 @@ it.each([
   expect(core.failure).toMatch(error);
   expect(provider.requests).toHaveLength(0);
   expect(core.getMessages().some(message => message.role === "user")).toBe(false);
+});
+
+it("sends referenced rules once and permits a relevant edit in the first model response", async () => {
+  const { cwd, home } = await fixture();
+  await mkdir(join(cwd, "src"));
+  await mkdir(join(cwd, ".claude", "rules"), { recursive: true });
+  const file = join(cwd, "src", "config.ts");
+  await writeFile(file, "export const version = 1;\n");
+  await writeFile(join(cwd, "AGENTS.md"), "STARTUP_INSTRUCTIONS");
+  await writeFile(join(cwd, "src", "CLAUDE.md"), "NESTED_DIRECTORY_INSTRUCTIONS");
+  await writeFile(join(cwd, ".claude", "rules", "config.md"),
+    "---\npaths: 'src/config.ts'\n---\n@../../src/version-guide.md");
+  await writeFile(join(cwd, "src", "version-guide.md"), "REFERENCE_RULE_USE_VERSION_3");
+  const provider = new ScriptedProvider([
+    { toolCalls: [{ name: "edit", args: { target: "src/config.ts", oldText: "version = 1", newText: "version = 3" } }] },
+    { text: "Updated the fixture." },
+    { text: "Ready for a different task." },
+  ]);
+  const app = await build(cwd, home, provider);
+  const approvals: string[] = [];
+  const core = app.createCore(async request => { approvals.push(request.tool); return true; });
+  await core.submit("Update @src/config.ts to the prescribed version.");
+  expect(core.failure).toBeUndefined();
+  expect(provider.requests).toHaveLength(2);
+  expect(approvals).toEqual(["edit"]);
+  const first = provider.requests[0].messages;
+  const system = first.filter(message => message.role === "system").map(message => message.content).join("\n");
+  expect(system.match(/STARTUP_INSTRUCTIONS/g)).toHaveLength(1);
+  expect(system).toContain("NESTED_DIRECTORY_INSTRUCTIONS");
+  expect(system.match(/REFERENCE_RULE_USE_VERSION_3/g)).toHaveLength(1);
+  expect(first.find(message => message.role === "user")?.content).toContain("export const version = 1;");
+  expect(first.find(message => message.role === "user")?.content).not.toContain("REFERENCE_RULE_USE_VERSION_3");
+  expect(await readFile(file, "utf8")).toBe("export const version = 3;\n");
+  const stored = await app.store.load(core.sessionId, cwd);
+  expect(JSON.stringify(stored.events)).not.toMatch(/NESTED_DIRECTORY_INSTRUCTIONS|REFERENCE_RULE_USE_VERSION_3/);
+  await core.submit("Switch tasks.");
+  expect(JSON.stringify(provider.requests[2].messages)).not.toContain("REFERENCE_RULE_USE_VERSION_3");
 });

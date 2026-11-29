@@ -5,7 +5,7 @@ let interrupted: 'SIGINT' | 'SIGTERM' | undefined;
 const exitCode = () => interrupted === 'SIGINT' ? 130 : interrupted === 'SIGTERM' ? 143 : undefined;
 
 main({}, cancel => {
-  // Only the parsed headless branch activates these handlers. Interactive
+  // Headless and web modes activate these handlers. Interactive
   // renderers retain their existing terminal and process-signal ownership.
   const stop = (name: 'SIGINT' | 'SIGTERM') => {
     if (interrupted) return;

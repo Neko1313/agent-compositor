@@ -69,7 +69,11 @@ export class Runtime {
   private hooks: RegisteredHook[] = [];
   private trace: ChainTrace["write"];
   /** core behavior at the end of a chain: service.* events resolve to real operations */
-  private resolvers = new Map<string, {run: (input: any) => unknown; settleOnCancel: boolean;preserveResultOnCancel:boolean}>();
+  private resolvers = new Map<string, {
+    run: (input: any, signal?: AbortSignal) => unknown;
+    settleOnCancel?: boolean | ((input: unknown) => boolean);
+    preserveResultOnCancel: boolean;
+  }>();
   private readonly providers: Record<string, string>;
   private extensions = new Map<string, { owner: string; definition: EventDef }>();
 
@@ -147,11 +151,14 @@ export class Runtime {
    * (every hook called next), the resolver performs the real operation and
    * its return value becomes the chain result.
    */
-  setResolver(eventName: string, fn: (input: any) => unknown, options: {settleOnCancel?: boolean;preserveResultOnCancel?:boolean} = {}): void {
+  setResolver(eventName: string, fn: (input: any, signal?: AbortSignal) => unknown, options: {
+    settleOnCancel?: boolean | ((input: unknown) => boolean);
+    preserveResultOnCancel?: boolean;
+  } = {}): void {
     const def = this.resolve(eventName);
     if (!def) throw new Error(`unknown event "${eventName}"`);
-    this.resolvers.set(def.name, {run: fn, settleOnCancel: options.settleOnCancel === true,
-      preserveResultOnCancel:options.settleOnCancel===true&&options.preserveResultOnCancel===true});
+    this.resolvers.set(def.name, {run: fn, settleOnCancel: options.settleOnCancel,
+      preserveResultOnCancel: options.preserveResultOnCancel === true});
   }
 
   /**
@@ -206,9 +213,10 @@ export class Runtime {
     if (i >= hooks.length) {
       const resolver = this.resolvers.get(meta.def.name);
       if (!resolver) return input;
-      const pending = Promise.resolve(resolver.run(input));
-      if (resolver.settleOnCancel) meta.cleanup.add(pending);
-      if(resolver.preserveResultOnCancel){
+      const settle = typeof resolver.settleOnCancel === 'function' ? resolver.settleOnCancel(input) : resolver.settleOnCancel === true;
+      const pending = Promise.resolve(resolver.run(input, meta.signal));
+      if (settle) meta.cleanup.add(pending);
+      if(settle && resolver.preserveResultOnCancel){
         const result={settled:false,value:undefined as unknown,signal:meta.signal};meta.preserved.push(result);
         void pending.then(value=>{result.value=value;result.settled=true;},()=>{});
       }

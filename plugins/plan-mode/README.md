@@ -1,6 +1,21 @@
 # plan-mode
 
-Plan mode (Claude Code /plan analog): toggle with /plan — the model gets a read-only reminder, every write/exec call is denied until you toggle it off. Drop this folder to remove.
+Use `/plan` to enter or leave planning in the current conversation. The main
+agent can also call `enter_plan_mode` before a change that needs an agreed
+approach. During planning it can inspect the workspace and ask questions.
+Writes, commands that may change the workspace and dispatching agents or
+workflows from the planning turn are blocked. An already running background
+workflow keeps its workers and can be inspected during planning.
+
+When the approach is ready, the agent sends a complete Markdown plan of up to
+64 KiB with `exit_plan_mode`. Ink and the configured AG-UI web host show the plan in
+the approval dialog. Approval ends planning and the agent can implement the
+reviewed approach under the ordinary tool permissions. Denial, cancellation,
+or a headless session leaves planning active. The agent can revise the proposal
+and request a new review. Plan approval applies once to the current proposal.
+
+The plugin keeps planning mode in the current Core session. A new process starts
+with planning off. Use `/plan` to enter it again after resuming a session.
 
 ## Use
 

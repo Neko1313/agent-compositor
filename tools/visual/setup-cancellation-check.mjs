@@ -5,8 +5,8 @@ import {join,resolve} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {chromium} from 'playwright';
 
-const output=resolve(process.env.VISUAL_OUTPUT??'dist/setup-cancellation'),native=process.env.VISUAL_ONBOARDING_OPENTUI==='1';
-const report={ok:false,renderer:native?'opentui':'ink',checks:[],screenshots:[],errors:[]};let server,browser,page;
+const output=resolve(process.env.VISUAL_OUTPUT??'dist/setup-cancellation');
+const report={ok:false,renderer:'ink',checks:[],screenshots:[],errors:[]};let server,browser,page;
 await mkdir(output,{recursive:true});
 try{
  server=spawn('bun',['tools/visual/server.mjs'],{env:{...process.env,VISUAL_ONBOARDING:'1',VISUAL_ONBOARDING_CANCEL:'1',VISUAL_OUTPUT:output},stdio:['ignore','pipe','inherit']});
@@ -16,10 +16,9 @@ try{
  const click=async(label,windowTitle)=>{await wait(label);const point=await page.evaluate(({label,windowTitle})=>{const lines=visual.text().split('\n'),row=lines.findIndex(line=>line.includes(label)&&(!windowTitle||line.includes(windowTitle))),col=lines[row].indexOf(label)+1,rect=document.querySelector('.xterm-screen').getBoundingClientRect();return{x:rect.x+(col+.5)*rect.width/visual.terminal.cols,y:rect.y+(row+.5)*rect.height/visual.terminal.rows};},{label,windowTitle});await page.mouse.click(point.x,point.y);};
  const readLog=async()=>readFile(join(output,'setup-cancel-requests.jsonl'),'utf8').then(text=>text.trim().split('\n').filter(Boolean).map(JSON.parse));
  const observe=async(predicate,description)=>{const end=Date.now()+20000;let value;while(Date.now()<end){value=await readLog();if(predicate(value))return value;await delay(30);}throw Error(description+': '+JSON.stringify(value));};
- await wait('Get started');await click('Choose recommended tools');await wait('Choose your work');if(native){await wait('Choose your work · Form');await page.keyboard.press('Alt+Enter');}else await click('Continue');
+ await wait('Get started');await click('Choose recommended tools');await wait('Choose your work');await click('Continue');
  await wait('Choose optional tools');await click('Test reports');
- if(native)await click('Install and enable');
- else{
+ {
   // The action can be below the Ink form viewport. Navigate backwards from
   // the selected test-reports field, observing each focus change before Enter.
   await page.waitForFunction(()=>{const lines=visual.text().split('\n'),row=lines.findIndex(line=>line.includes('Test reports · test-reports'));return row>=0&&lines.slice(row+1,row+3).some(line=>line.includes('› [x] Enabled'));});
@@ -30,11 +29,11 @@ try{
  }
  await observe(rows=>rows.some(row=>row.name==='project-checks'),'First selected archive was not requested');await wait('Get started');await click('Get started');await wait('[x]');await wait('Get started · Working');
  await page.screenshot({path:join(output,'01-install-pending.png')});report.screenshots.push('01-install-pending.png');
- const keyboard=native||process.env.VISUAL_SETUP_CANCEL_KEY==='1';
+ const keyboard=process.env.VISUAL_SETUP_CANCEL_KEY==='1';
  if(keyboard){await page.keyboard.press('Control+c');}else {await click('[x]','Get started');await page.waitForFunction(()=>!visual.text().includes('Choose recommended tools'),undefined,{timeout:20000});}
  await observe(rows=>rows.some(row=>row.aborted),'The held archive request did not receive cancellation');
- if(keyboard){if(native)await page.waitForFunction(()=>!visual.text().includes('Choose optional tools')&&visual.text().includes('Get started · focused'),undefined,{timeout:20000});await click('[x]','Get started');await page.waitForFunction(()=>!visual.text().includes('Choose recommended tools'),undefined,{timeout:20000});}
- await page.keyboard.press(native?'Alt+0':'Alt+i');await page.keyboard.type('/setup');await wait('/setup');await page.keyboard.press('Enter');await wait('Choose recommended tools');
+ if(keyboard){await click('[x]','Get started');await page.waitForFunction(()=>!visual.text().includes('Choose recommended tools'),undefined,{timeout:20000});}
+ await page.keyboard.press('Alt+i');await page.keyboard.type('/setup');await wait('/setup');await page.keyboard.press('Enter');await wait('Choose recommended tools');
  const rows=await readLog();assert.deepEqual(rows.filter(row=>row.name).map(row=>row.name),['project-checks']);
  const identity=JSON.parse(await readFile(join(output,'onboarding-identity.json'),'utf8'));
  const selection=await readFile(join(identity.state,'extensions-state.json'),'utf8').then(JSON.parse).catch(error=>{if(error.code==='ENOENT')return {};throw error;});

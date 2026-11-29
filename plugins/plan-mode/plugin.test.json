@@ -8,6 +8,12 @@
         "packages/app/test/defaults.test.ts"
       ],
       "pattern": "plan-mode:"
+    },
+    {
+      "layer": "unit",
+      "files": [
+        "packages/app/test/plan-mode-review.test.ts"
+      ]
     }
   ],
   "evals": [
@@ -16,7 +22,8 @@
   "profiles": {
     "components": [
       "hook",
-      "command"
+      "command",
+      "tool"
     ],
     "traits": [
       "model"
@@ -132,7 +139,12 @@
       "requirements": [
         "hook.repeat",
         "hook.failure",
-        "command.failure"
+        "command.failure",
+        "tool.success",
+        "tool.invalid",
+        "tool.denied",
+        "tool.failure",
+        "tool.cancel"
       ],
       "run": {
         "runner": "scenario",
@@ -155,7 +167,12 @@
       "requirements": [
         "hook.repeat",
         "hook.failure",
-        "command.failure"
+        "command.failure",
+        "tool.success",
+        "tool.invalid",
+        "tool.denied",
+        "tool.failure",
+        "tool.cancel"
       ],
       "run": {
         "runner": "scenario",

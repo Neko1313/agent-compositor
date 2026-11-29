@@ -74,6 +74,26 @@ it('exposes the effective per-call signal without replacing the captured plugin-
  expect(scope.signal.aborted).toBe(true);expect(scope.lifetime.aborted).toBe(false);expect(api.signal.aborted).toBe(false);
 });
 
+it('cancels one background emission without cancelling its sibling or owner', async () => {
+ const {runtime, host} = fixture();
+ let background!: HooksApi;
+ const calls: HooksServiceScope[] = [];
+ host.registerPlugin(manifest('owner'), {'ui.press': (_event, $) => { background = $.background(); }});
+ runtime.setResolver('service.fs.read', () => {
+  calls.push(host.currentServiceScope!);
+  return {value: 'ok'};
+ });
+ await host.emit('ui.press', {site: 'owner', key: 'start'});
+ const controller = new AbortController();
+ await background.emit('service.fs.read', {plugin: 'owner', path: 'first'}, controller.signal);
+ await background.emit('service.fs.read', {plugin: 'owner', path: 'sibling'});
+ controller.abort(Error('Operation cancelled'));
+ expect(calls.map(call => call.signal.aborted)).toEqual([true, false]);
+ expect(calls.every(call => call.lifetime === background.signal && call.background)).toBe(true);
+ await expect(background.emit('service.fs.read', {plugin: 'owner', path: 'late'}, controller.signal)).rejects.toThrow('Operation cancelled');
+ expect(calls).toHaveLength(2);
+});
+
 it('runs direct private forms under captured ordinary, explicit background and inherited background service scopes',async()=>{
  const {runtime,host}=fixture(),launcher={operation:'launcher'};
  let ordinary!:HooksApi,retained!:HooksApi;

@@ -55,19 +55,104 @@ commands preserve the existing shared COMPOSITOR.md file in the project.
 
 ## Project instructions
 
-At startup, the standard loader looks for `AGENTS.md`, `CLAUDE.md` and
-`GEMINI.md` in the user root, the project root and the project's
-`.agent-compositor` directory. A [path reference](workspaces-and-web.md#attach-a-path)
-can also load instructions scoped to the selected paths.
+At startup, the standard loader looks for `AGENTS.md`, `CLAUDE.md`,
+`GEMINI.md`, `.claude/CLAUDE.md` and `CLAUDE.local.md` in the user root
+and the project's `.agent-compositor` directory. In a Git checkout it also
+loads instructions from the checkout root down to the selected working
+directory, in that order. Outside a checkout the selected project directory
+provides the project-level instructions.
+A [path reference](workspaces-and-web.md#attach-a-path) can also load
+instructions scoped to the selected paths. The model receives those rules as
+system context on the first request. File previews remain part of the
+prepared user message. An applicable rule already sent with the reference
+also counts for an edit or write in the model's first response.
+
+The loader also reads Markdown files recursively under `.claude/rules`.
+Files without a `paths` filter load alongside the directory's other
+instructions. A rule with YAML `paths` becomes active when a native file tool or
+explicit reference matches a path relative to the directory owning
+`.claude/rules`. This rule applies to TypeScript under `src` and excludes
+generated files.
+
+```markdown
+---
+paths:
+  - "src/**/*.{ts,tsx}"
+  - "!src/generated/**"
+---
+Keep application imports inside the feature package.
+```
+
+`paths` accepts a YAML list or comma-separated string. Matching follows
+`.gitignore` patterns and supports brace alternatives. A directory reference
+matches its own path. During discovery by a file tool or reference, a rule
+denied by read policy is omitted, including its filter. The rule tree shares
+the workspace boundary and is scanned at most once per directory per turn
+or reference submission. Discovery limits each rule tree to 4,096 entries,
+4 MiB of rule source and 256 expanded patterns per rule.
+
+Instruction files and active rules can import UTF-8 text with
+`@./guide.md`, `@"path with spaces.md"`, or an absolute path inside the same
+workspace. Relative imports start from the directory of the declaring file.
+Imports in Markdown code and comments are ignored. The loader follows up to
+five levels and 64 distinct in-scope paths per instruction group. A file
+reached more than once through the same import graph is included once.
+Missing, out-of-scope and unauthorized imports are skipped. Startup imports
+use configured read rules. Path references and file tools check imports
+through the normal read authorization flow.
+
+Use `claudeMdExcludes` in the compositor configuration to exclude selected
+instruction sources from automatic loading. Entries can be absolute paths
+or glob patterns matched against absolute paths, including dot directories.
+Both the discovered and canonical paths are checked. For example, this
+configuration excludes archived instructions and a local rule tree.
+
+```json
+{
+  "claudeMdExcludes": [
+    "**/archive/CLAUDE.md",
+    "**/.claude/rules/local/**"
+  ]
+}
+```
+
+The exclusions apply at startup, during scoped discovery and through imports.
+They also suppress the corresponding instruction-load events. Explicit file
+previews and ordinary tool reads still use the workspace and permission rules.
+
+For a native model `read`, `edit` or `write`, the app discovers instruction
+files in the target directory and its ancestors within the granted workspace.
+When that workspace is the launch directory of a checkout, discovery also
+uses the checkout's ancestor rule directories. This instruction lookup still
+uses read policy and grants no additional paths to ordinary tools.
+The next model request receives those instructions after the startup
+instructions, from the outer directory to the inner directory. Each directory
+is added at most once per turn. A grant for a single file gives no access to
+neighboring instructions. Each instruction file discovered by a file tool goes
+through read permissions and plugin checks. If a required instruction file is
+denied or unreadable, the tool reports an error. Subagents discover instructions
+using their own workspace and turn.
+
+A successful `read` makes new instructions available to the next model
+request. An `edit` or `write` leaves the target unchanged if its applicable
+instructions were absent from the request that generated the call. The model
+can review the new instructions and issue a fresh call, which goes through
+the usual permission checks. A `read` and mutation from the same model response
+use the same instruction context.
+
+The `agent.projectContext: false` setting disables startup and file-tool
+discovery. Explicit path references use the separate `agent.fileReferences`
+setting.
 
 Each load must fit in **120,000 UTF-8 bytes**, including the generated file
 headings and separators. All startup instructions share one limit. Scoped
-instructions for all references in a submission share another. Instructions
-are included in full. If the total exceeds the limit or an applicable
-instruction file cannot be read as valid UTF-8 text, startup or reference
-preparation fails with an error. Fix the indicated file or shorten the
-combined instructions and retry. These bytes are accounted separately from
-the submitted text and reference previews.
+instructions for all references in a submission share another. File-tool
+instructions share a third limit across the turn. Instructions are included
+in full. If a limit is exceeded or an applicable instruction file cannot be
+read as valid UTF-8 text, the corresponding load reports an error. Fix the
+indicated file or shorten the combined instructions and retry. Instructions
+from references and file tools both count toward the model's context budget.
+Their text stays out of the saved transcript.
 
 ## Reasoning effort
 
@@ -88,6 +173,11 @@ from credentials. The UI offers protocol choices, not a guarantee that a selecte
 model accepts every choice. Unsupported values can be rejected by the provider;
 choose its supported level or Provider default. Existing custom gateway values
 remain visible when editing.
+
+An embedding provider can accept `CompletionRequest.reasoningEffort` as a
+per-request override. The built-in transports use it ahead of the profile's
+saved value. A JavaScript workflow supplies it with `agent(..., { effort })`,
+so workers can use different levels on the same profile concurrently.
 
 The transports send OpenAI-compatible `reasoning_effort`, Responses
 `reasoning.effort`, Anthropic `output_config.effort`, or Gemini

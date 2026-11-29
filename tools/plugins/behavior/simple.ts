@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {readFile,writeFile,rm} from 'node:fs/promises';
+import {readFile,writeFile,realpath,rm} from 'node:fs/promises';
 import {join} from 'node:path';
 import {Casebook,Fixture} from './fixture.js';
 import {ScriptedProvider} from '@agent-compositor/core';
@@ -16,8 +16,10 @@ export function simple(f:Fixture,b:Casebook){
  }
  const commands:Record<string,string>={'slash-commands':'/help','output-style':'/style terse','btw':'/btw --once Question','doctor':'/doctor','plan-mode':'/plan','session-ctl':'/compact'};
  if(commands[name]){
+  const submitCommand=(allowFault=false)=>name==='plan-mode'
+    ? f.emit('prompt.submit',{text:commands[name],source:'user'},allowFault) : f.prompt(commands[name],allowFault);
   b.add('hook.repeat',async()=>{
-   const before=f.notices.length;for(let i=0;i<3;i++)await f.prompt(commands[name]);assert.equal(f.notices.length-before,3);
+   const before=f.notices.length;for(let i=0;i<3;i++)await submitCommand();assert.equal(f.notices.length-before,3);
    if(name==='btw'){
     const provider=new ScriptedProvider([{text:'MAIN_HELD',hold:true},{text:'SIDE_42'}]);
     const app=await f.app({enabledPlugins:['btw','agent-hub'],agent:{verifyCompletion:false,projectContext:false,skills:false}},provider,{agentHub:true});
@@ -34,7 +36,52 @@ export function simple(f:Fixture,b:Casebook){
    }
   });
   b.add(['hook.failure','command.failure'],async()=>{
-   f.failNotify=true;const failed=await f.prompt(commands[name],true);assert.equal(failed.faults.length,1);f.failNotify=false;const before=f.notices.length;await f.prompt(commands[name]);assert.equal(f.notices.length,before+1);
+   f.failNotify=true;const failed=await submitCommand(true);assert.equal(failed.faults.length,1);f.failNotify=false;const before=f.notices.length;await submitCommand();assert.equal(f.notices.length,before+1);
+  });
+ }
+ if(name==='plan-mode'){
+  const plan='# Workspace note\n\nRead the note, add a short example, and verify the result.\n';
+  const write={path:'plan-review.txt',content:'Applied after approval.'};
+  const planningApp=async()=>f.app({permissions:{rules:[{tool:'write',path:join(await realpath(f.cwd),write.path),decision:'allow'}]}});
+  const blocked=async(core:ReturnType<Awaited<ReturnType<typeof planningApp>>['createCore']>)=>{
+   assert.match((await core.invokeTool('write',write)).error??'',/plan mode is active/i);
+   await assert.rejects(readFile(join(f.cwd,write.path)),{code:'ENOENT'});
+  };
+  b.add('tool.success',async()=>{
+   const app=await planningApp();let approvals=0;
+   const core=app.createCore(async request=>{approvals++;assert.equal(request.onceOnly,true);assert.equal(request.review?.document,plan);return true;});
+   assert.equal((await core.invokeTool('enter_plan_mode',{})).ok,true);
+   await blocked(core);
+   assert.equal((await core.invokeTool('exit_plan_mode',{plan})).ok,true);
+   assert.equal(approvals,1);
+   const applied=await core.invokeTool('write',write);
+   assert.equal(applied.ok,true,applied.error??'Could not write the approved fixture.');
+   assert.equal(await readFile(join(f.cwd,write.path),'utf8'),write.content);
+   await rm(join(f.cwd,write.path));await app.close();
+  });
+  b.add('tool.invalid',async()=>{
+   const app=await planningApp();let approvals=0;
+   const core=app.createCore(async()=>{approvals++;return true;});
+   assert.equal((await core.invokeTool('exit_plan_mode',{plan})).ok,false);
+   await core.submit('/plan');
+   assert.equal((await core.invokeTool('exit_plan_mode',{plan:' '})).ok,false);
+   assert.equal(approvals,0);await blocked(core);await app.close();
+  });
+  b.add('tool.denied',async()=>{
+   const app=await planningApp(),core=app.createCore(async()=>false);
+   await core.submit('/plan');assert.equal((await core.invokeTool('exit_plan_mode',{plan})).ok,false);
+   await blocked(core);await app.close();
+  });
+  b.add('tool.failure',async()=>{
+   const app=await planningApp(),core=app.createCore(async()=>{throw Error('Review channel unavailable');});
+   await core.submit('/plan');assert.equal((await core.invokeTool('exit_plan_mode',{plan})).ok,false);
+   await blocked(core);await app.close();
+  });
+  b.add('tool.cancel',async()=>{
+   const abort=new AbortController(),app=await planningApp();
+   const core=app.createCore(async()=>{abort.abort();return true;});
+   await core.submit('/plan');assert.equal((await core.invokeTool('exit_plan_mode',{plan},abort.signal)).ok,false);
+   assert.equal(abort.signal.aborted,true);await blocked(core);await app.close();
   });
  }
  if(name==='btw'||name==='doctor')b.add('model-dependency-failure',async()=>{f.failModel=true;await f.prompt(commands[name]);assert.match(f.notices.at(-1).message,/FAIL|failed/);f.failModel=false;await f.prompt(commands[name]);assert.doesNotMatch(f.notices.at(-1).message,/FAIL|failed/);});

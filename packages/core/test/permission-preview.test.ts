@@ -1,4 +1,4 @@
-import {afterEach,expect,it} from 'vitest';
+import {afterEach,expect,it,vi} from 'vitest';
 import {mkdtemp,mkdir,rm,stat,symlink} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
@@ -41,6 +41,44 @@ it('rechecks session approvals instead of treating a preview as an authorization
  expect(asked).toBe(1);expect(f.executions()).toBe(0);expect(approvals.list()).toHaveLength(0);
 });
 
+it('notifies once for a pending approval without leaking its arguments or waiting for the observer',async()=>{
+ let signalApproval!:()=>void, answer!:(approved:boolean)=>void, releaseObserver!:()=>void;
+ const approvalStarted=new Promise<void>(resolve=>{signalApproval=resolve;});
+ const observer=new Promise<void>(resolve=>{releaseObserver=resolve;});
+ let quick=true;
+ const f=await fixture({onApproval:async()=>{
+  if(quick)return false;
+  return new Promise<boolean>(resolve=>{answer=resolve;signalApproval();});
+ }});
+ const events:unknown[]=[];
+ f.core.host.registerPlugin({name:'notification-observer',version:'1.0.0',trust:'trusted'}, {
+  'session.notification':async event=>{events.push(event);await observer;},
+ });
+ vi.useFakeTimers({toFake:['setTimeout','clearTimeout']});
+ try {
+  await f.core.invokeTool('probe',{action:'quick'});
+  await vi.advanceTimersByTimeAsync(6000);
+  expect(events).toEqual([]);
+
+  quick=false;
+  const pending=f.core.invokeTool('probe',{action:'fixture-private-argument'});
+  await approvalStarted;
+  await vi.advanceTimersByTimeAsync(5999);
+  expect(events).toEqual([]);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(events).toEqual([{type:'permission_prompt',title:'Permission requested',message:'Compositor needs your permission to use probe.'}]);
+  expect(f.executions()).toBe(0);
+  answer(false);
+  expect(await pending).toMatchObject({ok:false});
+  expect(f.executions()).toBe(0);
+  await vi.advanceTimersByTimeAsync(6000);
+  expect(events).toHaveLength(1);
+ } finally {
+  releaseObserver();
+  vi.useRealTimers();
+ }
+});
+
 it('keeps actual plugin guards and argument rewrites after an allowed snapshot',async()=>{
  const f=await fixture({rules:[{tool:'probe',command:'do allowed',decision:'allow'},{tool:'probe',command:'do blocked',decision:'deny'}]});
  expect(await preview(f.core,'allowed')).toMatchObject({output:{permission:{decision:'allow'}}});
@@ -78,4 +116,40 @@ it('bounds repeated identical successful previews using the existing query-recov
  const provider=new ScriptedProvider(Array.from({length:12},()=>({toolCalls:[{name:'tool_help',args:{name:'probe',preview:{action:'other'}}}]})));
  const f=await fixture({provider});await f.core.submit('Inspect permission for an existing action');
  expect(f.core.failure).toContain('Repeated query results');expect(provider.requests).toHaveLength(7);expect(f.executions()).toBe(0);
+});
+
+it('discovers a deferred tool without loading it, then loads it for later calls in the same turn', async () => {
+ const help = (args: unknown) => ({ name: 'tool_help', args });
+ const act = { name: 'probe', args: { action: 'allowed' } };
+ const provider = new ScriptedProvider([
+  { toolCalls: [help({ query: 'guarded' }), help({ name: 'probe', preview: act.args }), act] },
+  { toolCalls: [help({ name: 'probe' }), act] },
+  { toolCalls: [act] },
+  { text: 'Finished' },
+  { text: 'New turn' },
+ ]);
+ const f = await fixture({ provider, deferredTools: ['probe', 'tool_help'], rules: [{ tool: 'probe', decision: 'allow' }] });
+ await f.core.submit('Find and run the guarded action.');
+ const visibility = () => provider.requests.map(request => request.tools.some(tool => tool.name === 'probe'));
+ expect(visibility()).toEqual([false, false, true, true]);
+ expect(f.executions()).toBe(1);
+ expect(f.core.getMessages().filter(message => message.role === 'tool' && message.name === 'probe')
+  .map(message => message.content)).toEqual([
+  'Load the probe schema with tool_help and call it in a later step. No action was executed.',
+  'Load the probe schema with tool_help and call it in a later step. No action was executed.',
+  '"executed"',
+ ]);
+ expect(provider.requests[1].messages.some(message => message.role === 'tool' && message.content.includes('A guarded action'))).toBe(true);
+ expect(provider.requests[0].messages.some(message => message.role === 'system' && message.content.includes('Some tool schemas load on demand'))).toBe(true);
+ await f.core.submit('Start another turn.');
+ expect(visibility()).toEqual([false, false, true, true, false]);
+ expect(await f.core.invokeUserTool('probe', { action: 'allowed' })).toMatchObject({ ok: true, output: 'executed' });
+ expect(f.executions()).toBe(2);
+});
+
+it('keeps tool schemas visible when the help tool is excluded', async () => {
+ const provider = new ScriptedProvider([{ text: 'Available' }]);
+ const f = await fixture({ provider, deferredTools: ['probe'], toolNames: ['probe'] });
+ await f.core.submit('Check availability.');
+ expect(provider.requests[0].tools.map(tool => tool.name)).toEqual(['probe']);
 });

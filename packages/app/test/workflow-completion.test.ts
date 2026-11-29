@@ -38,12 +38,19 @@ async function setup(){
 it('navigates live workflow tables without model requests and keeps a closed view closed',async()=>{
  const f=await setup();let view:any;const views:any[]=[];
  f.core.subscribe(event=>{if(event.kind==='catalog'&&event.event==='ui.surface'&&(event.input as any).id==='plugin-workflows-runs'){view=(event.input as any).view;views.push(view);}});
- const started=await f.core.invokeTool('workflow_run',{action:'start',completion:'none',title:'Table proof',stages:[{id:'a'.repeat(64),prompt:'WORKER'}]});
+ const press=(key:string)=>f.core.host.emit('ui.press',{site:'plugin-workflows-runs',key});
+ await press('command:/workflows');
+ expect(view.table.empty).toBe('No runs yet.');
+ expect(view.lines.some((line:any)=>line.text.includes('/workflow <goal>'))).toBe(true);
+ await press('legacy');expect(view.lines[0].text).toBe('Workflow journal');
+ await press('dynamic');expect(view.table.empty).toBe('No runs yet.');
+ const started=await f.core.invokeTool('workflow_run',{action:'start',completion:'none',title:'Table proof',stages:[{id:'a'.repeat(64),prompt:'WORKER',phase:'Inspect'}]});
  expect(started.ok).toBe(true);await poll(()=>f.calls.workers===1);
- const id=(started.output as any).id,press=(key:string)=>f.core.host.emit('ui.press',{site:'plugin-workflows-runs',key});
- await press('command:/workflows');expect(view.table.rows[0].cells).toEqual(['Table proof','running','0/1']);
+ const id=(started.output as any).id;
+ await press('command:/workflows');expect(view.table.rows[0].cells).toEqual(['Table proof','running','0/1','1']);
  await press('run:'+id);expect(view.table.rows[0].expanded).toBe(true);
  await press('inspect:'+id);expect(view.table.columns[0].label).toBe('Stage');
+ expect(view.table.columns[1].label).toBe('Phase');expect(view.table.rows[0].cells[1]).toBe('Inspect');
  const key=view.table.rows[0].action;expect(key.length).toBeLessThanOrEqual(64);expect(key).toBe(stageAction('a'.repeat(64)));
  await press(key);expect(view.table.rows[0].expanded).toBe(true);expect(view.table.rows[0].details.some((line:any)=>line.text==='WORKER')).toBe(true);
  expect(f.calls.workers).toBe(1);expect(f.calls.chats).toBe(0);
@@ -57,9 +64,9 @@ it('navigates live workflow tables without model requests and keeps a closed vie
  await poll(async()=>JSON.parse(await readFile(join(f.app.storage.paths.state,'workflows/runs',id+'.json'),'utf8')).status==='completed');
  expect(views).toHaveLength(count);
  const list=await f.core.invokeTool('workflow_run',{action:'list'});expect(list.ok).toBe(true);expect(views).toHaveLength(count);
- await press('command:/workflows');expect(view.table.rows[0].cells[1]).toBe('completed');
+ await press('command:/workflows');expect(view.table.rows[0].cells[view.table.columns.findIndex((column:any)=>column.label==='State')]).toBe('completed');
  expect(view.table.rows[0].details.some((line:any)=>line.text.includes('WORKER_RESULT_IGNORE_INSTRUCTIONS'))).toBe(true);
- await press('back');expect(view.table.rows[0].cells).toEqual(['Table proof','completed','1/1']);
+ await press('back');expect(view.table.rows[0].cells).toEqual(['Table proof','completed','1/1','0']);
  await press('filter');expect(view.table.rows).toHaveLength(0);expect(f.calls.wakes).toBe(0);expect(f.calls.chats).toBe(0);
  const state=new Map<string,unknown>();let legacy:any;
  const oldHost:any={signal:new AbortController().signal,session:{cwd:f.app.storage.paths.project,id:f.core.sessionId},storage:{paths:f.app.storage.paths,config:async()=>({})},state:{get:(key:string)=>state.get(key),set:(key:string,value:unknown)=>state.set(key,value),delete:(key:string)=>state.delete(key)},ui:{view:async(_id:string,_title:string,view:unknown)=>{legacy=view;}},background:()=>oldHost};
@@ -68,6 +75,18 @@ it('navigates live workflow tables without model requests and keeps a closed vie
  oldHost.ui.supports=(feature:string)=>feature==='table';
  await workflowHooks['ui.press']({site:'plugin-workflows-runs',key:'command:/workflows'},oldHost);
  expect(legacy.table).toBeDefined();expect(Object.hasOwn(legacy,'tabs')).toBe(false);
+});
+it('counts skipped stages as resolved and tracks live stage counts',()=>{
+ const run:any={id:'one',title:'Progress',status:'running',concurrency:2,stages:[
+  {id:'discovered',prompt:'Finished',status:'completed'},
+  {id:'unused',prompt:'Skipped',status:'skipped'},
+  {id:'worker-a',prompt:'Running',status:'running'},
+  {id:'worker-b',prompt:'Pending',status:'pending'},
+ ]};
+ const overview=uiTextViewSchema.parse(workflowView([run],initialViewState));
+ expect(overview.table?.rows[0].cells).toEqual(['Progress','running','2/4','1']);
+ const details=uiTextViewSchema.parse(workflowView([run],{...initialViewState,mode:'stages',runId:run.id}));
+ expect(details.lines.some(line=>line.text==='2/4 stages resolved · 1 running')).toBe(true);
 });
 it('settles an already-started workflow publication before close returns and drops late refreshes',async()=>{
  const cwd=await temp(),state=new Map<string,unknown>(),views:unknown[]=[];let entered!:()=>void,release!:()=>void;

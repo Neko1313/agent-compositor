@@ -9,7 +9,8 @@
   "commands": [
     {
       "name": "/compact",
-      "description": "Summarize older conversation"
+      "description": "Summarize older conversation",
+      "usage": "/compact [focus]"
     },
     {
       "name": "/clear",

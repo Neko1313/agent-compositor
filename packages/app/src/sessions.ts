@@ -2,7 +2,7 @@ import type { CorePlugin, AgentCore } from "@agent-compositor/core";
 import {AsyncLocalStorage} from 'node:async_hooks';
 import type { HooksApi, UiControllerInput, UiControllerLease } from "@agent-compositor/hooks";
 import type { SessionRepository, SessionMeta } from "@agent-compositor/session";
-import type { UiTextView } from "@agent-compositor/events";
+import { backgroundTaskContinueInputSchema, backgroundTaskControlInputSchema, backgroundTaskDetailSchema, backgroundTaskSummarySchema, type UiTextView } from "@agent-compositor/events";
 
 /** App-private presentation; no lease or invocation API enters a catalog payload. */
 export interface SessionHistoryBinding {
@@ -19,6 +19,40 @@ export interface SessionHistoryPresenter {
   remove(binding: SessionHistoryBinding): void;
 }
 export const sessionCommandNames = ['/sessions', '/history', '/resume', '/fork', '/rename', '/archive', '/unarchive'] as const;
+
+async function backgroundTaskCommand(args: string, $: HooksApi): Promise<void> {
+  const parts = args.trim().split(/\s+/);
+  if (parts[0] === 'continue') {
+    const match = /^continue\s+(\S+)\s+([\s\S]+)$/u.exec(args.trim());
+    const input = backgroundTaskContinueInputSchema.safeParse({ id: match?.[1], prompt: match?.[2] });
+    if (!input.success) return $.ui.notify('Usage: /tasks continue <id> <follow-up instructions>', 'warn');
+    const result = await $.agent.tool('task', { resumeFromTaskId: input.data.id, prompt: input.data.prompt });
+    const task = backgroundTaskSummarySchema.safeParse(result.output);
+    if (!result.ok || !task.success) return $.ui.notify(result.error ?? 'Could not continue this task.', 'warn');
+    return $.ui.notify(`Continued ${task.data.label} · ${task.data.id}`);
+  }
+  const input = backgroundTaskControlInputSchema.safeParse(!args.trim() ? { action: 'list' }
+    : parts.length === 2 && ['status', 'stop'].includes(parts[0]) ? { action: parts[0], id: parts[1] } : undefined);
+  if (!input.success) return $.ui.notify('Usage: /tasks [status <id> | stop <id> | review [id] | continue <id> <instructions>]', 'warn');
+  const result = await $.emit('service.agent.task.control', input.data) as { deny?: string; value?: unknown } | undefined;
+  if (result?.deny) return $.ui.notify(result.deny, 'warn');
+  if (input.data.action === 'list' && Array.isArray(result?.value)) {
+    const tasks = result.value.map(task => backgroundTaskSummarySchema.parse(task));
+    return $.ui.notify(tasks.length ? tasks.map(({ id, label, status }) => `${label} · ${status} · ${id}`).join('\n')
+      : 'No background tasks in this session.');
+  }
+  const task = backgroundTaskDetailSchema.safeParse(result?.value);
+  if (task.success) {
+    const { id, label, status, output, error, tokens } = task.data;
+    const heading = `${label} · ${status} · ${id}`;
+    if (input.data.action !== 'status') return $.ui.notify(heading);
+    const usage = tokens === undefined ? '' : `\n${tokens} tokens`;
+    const body = status === 'completed' ? output || 'No output.' : error;
+    return $.ui.notify(`${heading}${usage}${body ? `\n\n${body}` : ''}`);
+  }
+  await $.ui.notify('Background tasks are unavailable.', 'warn');
+}
+
 export function installSessionServices(
   core: AgentCore,
   store: SessionRepository,
@@ -311,11 +345,15 @@ export function sessionControls(): CorePlugin & {bindPresenter(presenter: Sessio
       trust: "trusted",
       hookTimeouts: {
         "prompt.submit": 30000,
+        "command.invoke": 300000,
         "ui.change": 30000,
         "ui.press": 600000,
       },
     },
     hooks: {
+      'command.invoke': async (event, $) => {
+        if (event.name === '/tasks') await backgroundTaskCommand(event.args, $);
+      },
       "prompt.submit": async (event, $) => {
         if (await command(event.text, $))return {drop: 'session-manager: handled'};
       },

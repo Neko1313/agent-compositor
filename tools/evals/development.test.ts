@@ -15,8 +15,8 @@ import {evaluationEnvironment,evaluationEnvironmentOverlay} from './environment.
 const roots:string[]=[];afterEach(async()=>{vi.unstubAllEnvs();for(const root of roots.splice(0))await rm(root,{recursive:true,force:true});});
 async function root(){const path=await mkdtemp(join(tmpdir(),'development-test-'));roots.push(path);return path;}
 async function preparationBinary(){
-  const base=await root(),bundle=join(base,'bundle');await mkdir(join(bundle,'node_modules','@agent-compositor','renderer-opentui'),{recursive:true});
-  const binary=join(bundle,'compositor'),bytes=Buffer.from('\x7fELFsynthetic-preparation-fixture');await writeFile(binary,bytes,{mode:0o755});await writeFile(join(bundle,'VERSION'),'v0.8.0');await writeFile(join(bundle,'node_modules','@agent-compositor','renderer-opentui','index.js'),'// fixture');
+  const base=await root(),bundle=join(base,'bundle');await mkdir(bundle);
+  const binary=join(bundle,'compositor'),bytes=Buffer.from('\x7fELFsynthetic-preparation-fixture');await writeFile(binary,bytes,{mode:0o755});await writeFile(join(bundle,'VERSION'),'v0.8.0');
   return{base,binary,binarySha256:createHash('sha256').update(bytes).digest('hex')};
 }
 async function fixture(){const base=await root(),project=join(base,'project'),home=join(base,'home');await mkdir(project);await mkdir(home);return{base,project,home,fixtures:await prepareDevelopmentTask(project)};}

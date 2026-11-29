@@ -14,14 +14,14 @@ extension installation.
 # from source (bun resolves the workspace TS directly)
 npm run start -w @agent-compositor/app
 
-# or compile the default Ink frontend as a single binary
+# or compile the application, Ink and browser assets into a single binary
 npm run build:binary -w @agent-compositor/app
 ./dist/compositor --plugins ./plugins
 ```
 
-For native OpenTUI, use `npm run build:release` from the repository root and
-keep the complete archive together. Its renderer, native library and parser
-assets live beside the executable.
+Use `npm run build:release` from the repository root to produce the installer
+archive. The executable embeds Ink, and the archive supplies the standard plugins
+and their runtime assets.
 
 ## Plugins start off
 
@@ -35,21 +35,56 @@ for compatibility, tests, versions, updates and rollback.
 ## Flags
 
 ```
-compositor [--plugins dir ...] [--resume [ID]] [--history] [--cwd dir] [--plain] [--renderer ink|opentui]
+compositor [--plugins dir ...] [--continue | --resume [ID] | --history] [--cwd dir] [--serve [--port N] | --plain | --renderer ink]
 ```
 
 - `--plugins dir` — extra plugin directory (repeatable). Convention dirs
   (`~/.agent-compositor/plugins`, `./plugins`) are always scanned.
 - `--resume id` — replay a persisted session's event roll and continue it.
+- `-c` / `--continue` — continue the latest saved conversation in the selected project.
 - `--resume` / `--history` — open interactive chat history at startup.
 - `/history`, `/sessions`, bare `/resume` — search saved chats by title, ID or conversation text; preview, rename and resume with keyboard or mouse.
 - `--cwd dir` — project root for config discovery and session storage.
+- `--serve` — open the configured project as a local AG-UI web session.
+- `--mcp-config SOURCE` — add MCP servers from a JSON file or inline object for
+  this launch. Repeat the flag to combine sources. `--strict-mcp-config` limits
+  MCP to the supplied servers. [MCP configuration](../../plugins/mcp/README.md)
+- `--port N` — choose the web port with `--serve`. The default is 4718. Use `0`
+  to allocate an available port.
+- `--renderer ink` — optional explicit selection of Ink, which opens automatically
+  in a terminal. The flag requires a TTY and cannot be combined with `--plain`
+  or `--prompt`.
 
 For `compositor -p`, SIGINT/SIGTERM close the owned Core/application resources
 before the final result, with exit status 130/143 and an interruption error.
 The first signal wins; interactive modes retain their own signal handling.
 Embedding `main({signal})` provides cancellation without process-wide listeners.
 See [headless results and shutdown](../../docs/agent-features.md#autonomous-execution-and-context-budgets).
+
+### Use the configured project in a browser
+
+```bash
+compositor --serve --cwd /path/to/project
+compositor --serve --port 0 --cwd /path/to/project --continue
+```
+
+Open the full `Open` URL printed in the terminal. Its fragment connects the
+browser to this process. The page removes the fragment from the address bar
+and keeps the verified access token in the tab's origin-scoped session storage.
+The server binds to `127.0.0.1`. Stop it with Ctrl+C.
+
+Web mode uses the same configuration layers, provider profiles, tools, plugin
+selection, permission rules and session store as Ink and headless mode. It
+supports chat, one-time approvals, questions and visible conversation history
+for `--continue` or `--resume ID`. Press Enter to send and Shift+Enter to insert
+a line break. The transcript renders Markdown in assistant replies and offers
+a jump to the latest message when you scroll back.
+
+Open **Workflows** in the header to view the active plugin's runs and saved
+templates. Choose a JavaScript template, supply arguments and dependencies as
+needed, and select **Start template**. The browser shows the same source review
+as Ink and opens the new run after approval. The chat draft stays available.
+See [the host architecture](../../docs/architecture.md#configured-ag-ui-host).
 
 ## Provider
 
@@ -92,6 +127,15 @@ to the agent state. Resizing reflows the visible conversation.
 
 - Enter submits a message or queues it while the agent is working.
 - Tab injects a steering message at the next model step.
+- `/plan-tasks` opens the current session plan below the conversation. The
+  pane updates as tasks are created, completed, or unblocked.
+- `/tasks` lists background subagent tasks for the current session. Use
+  `/tasks stop <id>` to stop one task without interrupting the conversation.
+  `/tasks status <id>` displays its state and any saved output or failure reason.
+  `/tasks continue <id> <instructions>` starts a follow-up from its saved context.
+  `/tasks review` lists pending worker questions, approvals and forms. Run
+  `/tasks review <id>` to open the next request from that task. Unopened
+  requests leave the main editor available and close when the task stops.
 - Left/Right, Home/End, Backspace/Delete edit the input. The default message
   editor and text, URL and password form fields move over and remove complete
   Unicode graphemes, including emoji sequences, flags and combining accents.
@@ -203,95 +247,6 @@ See [sandbox setup and limits](../../plugins/monty/README.md).
 The default `callix` plugin uses a native binary for code graph navigation.
 See [installation and provider replacement](../../plugins/callix/README.md).
 
-## Experimental OpenTUI frontend
-
-`compositor --renderer opentui` opens the configured application with native
-OpenTUI editors, questions and plugin views. From source use
-`bun packages/app/src/bin.ts --renderer opentui`. Providers, private credentials,
-session resume and plugin management use the same services as the default Ink
-frontend. Settings forms run in separate windows while Main remains active or
-waits for a human answer. In Main, Enter queues a follow-up while the agent runs;
-Tab sends steering when the selected session supports it. During a pending
-question, switch to Draft to queue a follow-up; answer the question separately.
-This is distinct from `npm run opentui:preview`, which
-uses isolated deterministic demonstration sessions.
-
-The application host and native frontend exchange versioned JSONL messages,
-including in the same process. Protocol 0.7 negotiates native presentation and
-input separately from the compatible cell-grid profile. The host keeps plugin
-functions, permissions and private controller leases; OpenTUI keeps its resident
-widgets. Input receipts confirm admission without waiting for a model turn.
-See the [protocol contract](../../docs/03-contracts.md#native-presentation-profile).
-
-Composer media keeps a compact producer status without replacing the draft.
-Expanded native images use negotiated Kitty or SIXEL support; SIXEL requires
-current pixel geometry. Reduced motion, unsupported graphics and small panes
-retain text without block-art conversion. `/mascot` controls run immediately
-while the model works. See [companion playback](../../plugins/mascot/README.md#playback-and-commands).
-
-Portable appearance updates colors, title borders/controls, role labels, welcome,
-optional hints and current Main tool details in place. Enable `ui-theme` for
-`/theme slate|amber|mono`; its choice survives reload/restart. Private editor and
-request owners remain mounted. See [appearance semantics](../../docs/ui-theming.md).
-
-The public `ui.render`/`ui.invalidate` path covers conversation, Tools, Help,
-status and plugin views, including separate window copies. Its two normal-mode
-status rows are public defaults; window-navigation footers and private input
-controllers retain native ownership. See [view plugins](../../docs/ui-theming.md#replace-a-view).
-
-See the [application frontend guide](../../docs/02-ui.md#experimental-opentui-application-frontend)
-for controls, private-form behavior and current migration limits. Its stable
-Alt+W Arrange, F2 Windows and Alt+0 Main controls retain resident native editors
-while windows move, close or change workspace. Search includes current forms and
-declared plugin UI routes; it stays outside model messages and journals.
-The leading workspace bar marks occupied spaces with `*`; the window strip shows
-only open windows on the current workspace. F2 also restores closed windows and
-finds windows on other workspaces.
-Arrange names and highlights the selected split, with its saved proportions and
-the side `+` grows. Hidden targets retain an explanatory status.
-In this OpenTUI Arrange mode, Ctrl+arrows retile the focused window at the same
-edge of its directional neighbor, creating a nested split as needed. The moved
-window keeps focus and a successful move exits zoom; no neighbor means no change.
-Shift+direction swaps windows. Ctrl+arrows keep native editing behavior outside
-Arrange, and held keys do not repeat a retile.
-Arrange n/t/? creates Main/Tools/Help windows; F2 lists the corresponding New
-window actions. Main copies share one conversation and resident draft, cursor,
-undo and request/editor owner, with independent transcript scroll. The input
-follows the focused Main copy. Closing every copy keeps the agent/input alive;
-F2, Alt+0 and idempotent `/chat` recover an existing view. `/chat` accepts no
-arguments. Saved Ink session/Tools/Help views retain IDs and closed state during
-OpenTUI migration. Their metadata and layout persist. The built-in OpenTUI Main
-editor saves unsent plaintext per session and restores it on resume without sending;
-selected plugin editors and Ink do not yet have this restoration. See
-[draft recovery and privacy](../../docs/02-ui.md#experimental-opentui-application-frontend).
-`/btw` remains the independent-agent entry point.
-Manual approvals, questions and forms from UI tools have private request windows.
-Retained background requests stay independent of their launcher and Main; F2
-reopens a hidden request with its native field state. Ctrl+C in a request window
-denies/cancels that request. The ordinary permission pipeline still applies.
-Selected approval, question and form controllers also use these windows.
-Delegated and managed agents have separately identified request windows backed
-by their actual controller registries. Main resume cancels Main descendants;
-independent managed requests remain live and use the committed replacement UI
-for later input. Their pending windows leave the four UI operation slots free.
-See [request ownership and lifetime](../../docs/02-ui.md#experimental-opentui-application-frontend).
-In Main, Alt+I switches their input with the parked native draft; separate
-focused request windows give input directly to the controller. Selected editors
-also retain their own view, draft and bindings, including F2 while an available
-focused Draft owns Main. Alt+W, then W, or the Windows button opens navigation;
-F2 Windows applies in Answer mode and other windows. Input shows Accepted or
-Queued only after host/Core ownership, and rejection restores the visible draft.
-Reload and session resume preserve its private UTF-16 checkpoint. Selected
-history and placement controllers also open private independent windows.
-History browsing runs while Main waits; mutations/resume retain normal readiness
-checks. Arrange close hides their state, while Ctrl+C closes/cancels the selected
-controller. Their old capabilities expire on unload, reload and session changes.
-Ctrl+C in an immediate-command window cancels that command and its foreground
-tools or auxiliary model call, preserving Main and neighboring command windows.
-Explicit background work keeps its own lifetime; closing a window hides it.
-Ink remains the default; the following detailed controls describe that frontend.
-`--renderer` requires a TTY and is not accepted with `--plain` or `--prompt`.
-
 ## Tiling windows
 
 The terminal UI uses a binary container tree. Conversation starts in the main
@@ -341,7 +296,16 @@ F2 binding while they own input; **Alt+w**, then **w**, and the toolbar remain
 host window controls outside a form. Alt+Tab is also accepted when delivered
 by the terminal, but desktop window managers commonly reserve that combination.
 Bracketed paste is marked separately: pasting a single `q` in window mode cannot
-close a window. In Ink, unsent drafts remain in memory and do not survive process exit.
+close a window.
+
+Ink saves the built-in Main editor's unsent text per conversation, including
+before its first sent message. Reopen the same conversation with `--continue`,
+`--resume ID` or the history picker to return to the draft. When a previous send
+needs review, **Alt+D** returns the saved text to the editor. Enter submits or
+queues the text, and Tab steers while a reply is running. If there are multiple
+saved versions, **Alt+D** cycles through the read-only copies. Ink keeps all
+conflicting versions on disk for recovery. Selected plugin editors retain their
+own in-memory drafts.
 
 `/chat` returns to an existing main conversation window on its workspace or
 restores it after closing. Repeated calls do not create duplicates. Alt+Enter
@@ -387,8 +351,8 @@ request. PageUp/PageDown scroll; Open conversation returns to the agent's Reply.
 With the `resources` plugin enabled, `/resources` opens process and system CPU
 and memory charts without involving the agent. The window updates while the main model
 works; chart tabs, Pause/Resume, Sample now and Clear history are local UI
-controls. Graphics optionally adds an image plot; OpenTUI reveals it when enabled
-and the text chart remains available. Sampling stops when hidden or closed. CPU 100% means one core; RSS/heap
+controls. Graphics optionally adds an image plot alongside the text chart.
+Sampling stops when hidden or closed. CPU 100% means one core; RSS/heap
 cover this process, including in-process agents, and exclude child shell processes.
 System CPU uses 100% for all reported cores; system non-free memory may include cache.
 History is bounded and starts fresh after restart. See the
@@ -486,6 +450,15 @@ command. Exact commands can be submitted directly. Escape hides the list;
 clicking a suggestion completes it. Normal Tab steering is unchanged outside
 the command list. `/reload` refreshes command metadata along with plugins.
 
+Use `/skill <name> [instructions]` to load a saved skill in the current turn.
+The same command works in headless prompts and AG-UI chat. See
+[skill discovery](../../docs/plugin-authoring.md#skills-travel-with-plugins).
+
+With the workflows plugin enabled, send `/workflow <goal>` to start planning a
+background run and open `/workflows` to monitor its stages. See the
+[workflow guide](../../plugins/workflows/README.md) for the keyword trigger and
+run controls.
+
 Declare commands in `plugin.json` to make your plugin discoverable:
 
 ```json
@@ -566,17 +539,19 @@ can apply and save individual plugin rules during a running session.
 
 ## Manage plugins while the agent works
 
-Click **[Plugins]** or submit **/plugins** to open the plugin manager. Choose
+Click **[Plugins]** or submit **/plugins** (or bare **/plugin**) to open the plugin manager. Choose
 **Browse marketplace**, open a catalog, and type in its search field. Up/Down
 selects a matching plugin; Enter or a mouse click opens the installation form.
 Choose **This project** or **All my projects** and **Install inactive**. The result
-provides **Manage installed plugin** and **Apply plugin changes**. The manager
+provides **Enable** in the selected scope and **Manage installed plugin**. The manager
 also provides update checks, update/rollback/disable/remove actions, and links
 back to installed plugins and catalogs. Catalog registration and refresh are
 explicit actions. The management form defaults to the installation's scope.
 An open installation result follows subsequent management actions for that
-plugin through the interface without taking focus. Activation still requires
-applying changes to the running session.
+plugin through the interface without taking focus.
+The installed list shows the version running in the current session and
+marks saved changes that still need to load. Bundled catalog packages appear
+in the marketplace until installed. Each installed row identifies its scope.
 
 These TUI controls and `/extensions`, `/marketplace`, `/settings`, `/models` and
 `/providers` run independently of the model's prompt queue. They do not submit a
@@ -587,21 +562,17 @@ the pending agent question remains visible below.
 
 Installation and activation choices can be saved during a turn. Updates,
 rollbacks and removals requested through the TUI while an agent is running are
-held in this app session so its loaded package files stay unchanged. Choose
-**Apply plugin changes** or `/reload` to apply them: if busy, the status shows
-**plugins pending**, and application waits for the current turn and queued
-prompts to finish. Reload errors are reported; retry after resolving them.
-For multiple live cores owned by the same application, reload requires all to
-be idle and updates each core's plugin composition. If another session is
-busy, retry after it finishes. Independently built agent applications have their
-own lifecycle and configuration.
-Running managed agents also defer update, rollback and removal; retry reload
-after they finish. A reload refreshes already loaded idle managed agents using
+held in this app session so its loaded package files stay unchanged while agents run.
+The terminal applies saved changes automatically when all sessions owned by the
+application are idle. **plugins pending** indicates a change awaiting application.
+Use **Apply plugin changes** or `/reload` to reload development files or retry
+after resolving a reported error. Independently built agent applications have
+their own lifecycle and configuration.
+A reload refreshes already loaded idle managed agents using
 each agent application's own configuration; agent actions must be retried if
 requested during that reload or an update, rollback or removal already in progress.
-After an actual file change or a failed file operation whose effects are
-uncertain, apply the plugin changes before sending more work. An update that
-leaves the installed version unchanged needs no reload.
+Prompts queued during a file change resume after the running session has reloaded.
+An update that leaves the installed version unchanged needs no reload.
 Model turns, including managed and delegated agents, cannot update, roll back or
 remove installed plugin files while they are running. Use the management
 interface during the turn to queue those changes, then apply them when idle.

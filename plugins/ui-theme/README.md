@@ -2,10 +2,9 @@
 
 Switch between slate, amber and mono themes. Demonstrates appearance and ui.render overrides.
 
-`/theme slate|amber|mono` publishes portable appearance in Ink and the opt-in
-OpenTUI frontend. Amber and mono include explicit selection color pairs for
-readable text with either frontend's defaults. The status-text `ui.render`
-override applies through the public `ui.render` hook in both frontends.
+`/theme slate|amber|mono` changes the terminal theme. Amber and mono include
+explicit foreground and background colors for selected text. The status-text
+override uses the public `ui.render` hook.
 See [appearance and render semantics](../../docs/ui-theming.md).
 
 ## Use

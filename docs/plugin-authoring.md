@@ -106,7 +106,20 @@ into release bundles with their owner plugin.
 Discovery and descriptions are recomputed for each turn. `/reload` updates the
 set of loaded owners; disabling/removing a plugin removes its skills from future
 discovery and prompt indexes. Material already read in a conversation remains
-in that conversation. `agent.skills: false` disables the skill helper/index.
+in that conversation. The default app adds the index to turns that expose the
+`skills` tool. `agent.skills: false` disables the skill helper and index.
+Discovery reads only the first 64 KiB to find the frontmatter. The prompt
+index defaults to 8,192 characters and caps individual descriptions at 1,536.
+Set `agent.skillListingChars` from 256 to 65,536 to adjust the total. The index
+shortens descriptions or lists fewer names when it fills up. Use
+`skills` with `{"query":"review checklist"}` to find up to five matching names
+in the full discoverable catalog, then use `{"name":"review"}` to load one body.
+Skills marked `disable-model-invocation: true` are omitted from model discovery
+and require explicit user selection. In terminal chat, headless prompts or
+AG-UI chat, submit `/skill <name> [instructions]` to select a skill by exact
+name and give it a task. The host loads its body through the ordinary
+`skills` permissions in the current turn before requesting a model response.
+Embedders can also use a direct user tool invocation.
 An explicitly selected replacement for `service.agent.instructions` owns its
 instruction/index policy, just as it owns the rest of that replacement behavior.
 
@@ -120,7 +133,8 @@ and [verification guidance](../plugins/plugin-author/skills/create-plugin/refere
 For example, `plugin_dev` can create a package with
 `{"action":"init","name":"workspace-suite","components":["service","panel","tool","skill","mcp"]}`.
 It shares one manifest and install/update/enable/disable/remove lifecycle. Native
-and Claude-compatible MCP declarations use the same validated stdio reader.
+and Claude-compatible MCP declarations use the same reader for validated
+stdio, Streamable HTTP and legacy HTTP+SSE definitions.
 Servers start on use through the ordinary MCP gateway, with normal permissions;
 reload disposes old connections. Explicit service/controller selections still
 require configuration and restart. Exact plugin/tool allowlists are preserved.
@@ -129,6 +143,8 @@ Manifest `mcpServers` accepts inline server maps, relative JSON config reference
 or arrays. `.mcp.json` is also discovered. The exported ID is
 `<plugin-name>-<local-server-name>`; conflicting owner IDs fail visibly. Both
 `${PLUGIN_ROOT}` and `${CLAUDE_PLUGIN_ROOT}` expand in server command/args/env/cwd.
+Users can grant individual MCP servers [workspace roots](../plugins/mcp/README.md#workspace-roots)
+in host configuration.
 Use `resources` to retain additional package-local runtime files in native release
 bundles. The sample server requires Node.js or an explicitly configured runtime;
 the Compositor binary does not provide a general Node executable on PATH.

@@ -6,7 +6,7 @@ import {estimateMessageTokens,TokenBudget} from '@agent-compositor/context';
 import {AgentCore,ScriptedProvider,replayTranscript} from '../src/index.js';
 import type {ChatMessage} from '../src/provider.js';
 import type {SessionEvent} from '@agent-compositor/session';
-import {compactionEvidence,isCompactionEvidence} from '../src/compaction-evidence.js';
+import {applyToolResultProjection,compactionEvidence,isCompactionEvidence,toolProjectionObservation} from '../src/compaction-evidence.js';
 
 const roots:string[]=[],cores:AgentCore[]=[];
 afterEach(async()=>{for(const core of cores.splice(0))await core.close();for(const root of roots.splice(0))await rm(root,{recursive:true,force:true});});
@@ -51,6 +51,22 @@ it('records exit codes and changes without storing source, stdout, arguments or 
  const receipt=compactionEvidence(messages,1024)!;
  expect(observations(receipt)).toEqual([{tool:'exec',command:'npm test',exitCode:1},{tool:'write',path:'/project/a.ts'},{tool:'edit',path:'/project/a.ts'}]);
  expect(receipt.content).not.toMatch(/private|oldText|newText/);expect(receipt.content).toContain('checks are fresh');
+});
+
+it('keeps the original bounded read observation when a batch preview replaces the model text',()=>{
+ const [assistant,result]=exchange('read',{path:'a.ts',offset:12},{content:'const x = 1;',truncated:true,nextOffset:13});
+ const observation=toolProjectionObservation(assistant.toolCalls![0],result);
+ const preview='Tool output omitted to fit the batch budget.';
+ applyToolResultProjection(result,preview,observation);
+ const expected=[{tool:'read',path:'a.ts',offset:12,characters:12,truncated:true,nextOffset:13}];
+ expect(result.content).toBe(preview);
+ expect(observations(compactionEvidence([assistant,result],1024))).toEqual(expected);
+ const replay=replayTranscript([
+  {type:'tool.call',callId:'one',tool:'read',input:{path:'a.ts',offset:12}},
+  {type:'tool.result',callId:'one',tool:'read',ok:true,modelBatchId:'batch',output:{content:'const x = 1;',truncated:true,nextOffset:13}},
+  {type:'tool.batch.projected',batchId:'batch',replacements:[{callId:'one',content:preview,observation}]},
+ ]);
+ expect(observations(compactionEvidence(replay,1024))).toEqual(expected);
 });
 
 it('ignores unpaired, failed, oversized-preview and forged ordinary-message observations',()=>{

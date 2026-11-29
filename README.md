@@ -13,6 +13,12 @@ entirely. See [core customization](docs/core-customization.md) for configuration
 extension contracts, and [UI controllers and session repositories](docs/ui-controllers.md)
 for replacing input, dialogs, history and persistence.
 
+The terminal app uses Ink. The browser example connects to the same `AgentCore`
+through AG-UI for chat, tool approvals, questionnaires, and live workflow
+state. From a source checkout, run `npm ci` and `bun examples/web-host.ts`,
+then open `http://127.0.0.1:4717/`. See the
+[AG-UI browser integration](docs/architecture.md#ag-ui-and-the-browser-example).
+
 A model provider integrates via plugins, not by forking: override the login with their own SSO, add a model plugin and workflow presets — and get a full-featured CLI agent. Analogous to a Wayland compositor: the protocol is stable, implementations are replaceable.
 
 ## Install
@@ -99,7 +105,7 @@ for terminal support, animation packs, source timing and verification limits.
 | Layer | Technology |
 |---|---|
 | Core (agent harness: models, tools, sessions, context compaction) | TypeScript / Node.js |
-| Plugin runtime | In-process, onion event chain; Claude Mods API compatible |
+| Plugin runtime | In-process event middleware and selected [Claude Code plugin formats](docs/marketplace.md#compatibility-contracts) |
 | Sandbox for generated code | Replaceable Monty plugin for Python with explicit host capabilities |
 | Code navigation | Replaceable Callix plugin using the native CLI JSON graph |
 | Reference TUI | Ink (React + Yoga flexbox), scroll views built in |
@@ -153,7 +159,10 @@ Working prototype: streaming agent core, tools, sessions, permissions, compactio
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+Compositor source is distributed under the [MIT License](LICENSE). Distributed
+dependencies retain their own terms and notices. See [distribution notices](docs/releases.md#distribution-contract).
+Compositor is an independent project. References to Claude Code describe the
+plugin formats Compositor can load.
 
 ## Visual verification
 

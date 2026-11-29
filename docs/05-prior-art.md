@@ -1,10 +1,10 @@
 # 05. Prior art: how model-extensible systems are architected
 
-A code-level study of five reference systems and what agent-compositor should steal from each: Claude Code (the contract we mirror), VS Code (layering and contribution rules), Neovim (UI compositor and external renderers), Sway/wlroots (IPC and the compositor split), Linux (stability doctrine and module discipline). Plus tmux and LSP as protocol references.
+A historical study of plugin formats and architectural patterns across Claude Code, VS Code, Neovim, Sway/wlroots and Linux. It also includes protocol references from tmux and LSP. The implemented Claude Code format subset is tracked in [marketplace compatibility](marketplace.md#compatibility-contracts).
 
 ---
 
-## 1. Claude Code — the contract layer (what we mirror)
+## 1. Claude Code plugin formats and extension APIs
 
 Distribution: npm wrapper (`@anthropic-ai/claude-code`) → per-platform native binary (v2.1.x, ~340 MB, Bun-compiled). Embedded source paths in the binary confirm the internal layout: `src/components/` (TUI), `src/services/` (api, tools, messages, config, plugins), `src/tools/` (BashTool, EditTool…), `src/plugins/functionHooks/` (mods runtime), `src/commands/`, `src/utils/`, `src/ink.ts` (custom Ink fork).
 
@@ -37,7 +37,9 @@ Two registration modes per component type: **directory auto-discovery** (`"agent
 - **Elements** (what a `ui.render` hook returns): `Box`, `Text`, `Button`, `Link`, `Code`, `Markdown`, `Input`, `Select`, `Svg`, `Client` (remote module!), `Raster`, `Image`. Element tables are per-app via `$.ui.resolve` — one tree, three renderers, each draws what it can.
 - **Limits as contract:** hook own-time 10 s (50 ms for `prompt.edit`), `.catch` 1 s, tree ≤ 20 000 elements / 32 depth / 100 000 chars, `invalidate` throttled 10/s (30/s for visible chrome), names `[A-Za-z0-9_-]{1,64}`.
 
-**Reuse now:** the entire mods event/API taxonomy is our Xwayland — mirror it 1:1 (already the plan in kimi-code fork). The **render-site + element-table** design is exactly our Pane/Site model formalized: sites are named extension points, elements are the vocabulary, per-surface resolve is swappable renderers. Steal `next.to(tier)` and `next.budget` channels verbatim. Steal the limits table as our v1 defaults.
+The design study considered named render sites, pluggable elements, middleware
+tiers and bounded hook execution. The current [Compositor event reference](events.md)
+defines Compositor's events and their contracts.
 
 ---
 
@@ -133,9 +135,9 @@ The doctrines (Linus-enforced, cultural more than technical):
 
 | Decision | Adopt from | Concrete form |
 |---|---|---|
-| Event + `$`-API taxonomy | Claude Mods | Mirror 1:1 (Xwayland), `classic.*` aliases |
+| Event + `$`-API taxonomy | Claude Mods | Named lifecycle events and compatibility adapters |
 | Render sites + element tables + per-surface resolve | Claude Mods | Sites = our Pane/Site registry; `$.ui.resolve` semantics |
-| Onion `next` with `budget` / `origin` / `to(tier)` | Claude Mods | Hook channels verbatim |
+| Onion `next` with `budget` / `origin` / `to(tier)` | Claude Mods | Middleware ordering and request budgets |
 | Limits table as contract | Claude Mods | v1 defaults: 10 s hook, 1 s catch, 20k-element trees |
 | Layer folders + target environments | VS Code | `core/common` ↔ `renderer/tui` ↔ `renderer/web`, import rules |
 | Single contribution file + one public surface file | VS Code | Plugin: `register.ts` + `index.ts`, internals private |

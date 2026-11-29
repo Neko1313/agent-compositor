@@ -5,6 +5,8 @@ export interface ApprovalPrompt {
   tool: string;
   args: unknown;
   reason?: string;
+  document?: string;
+  onceOnly?: boolean;
   signal?:AbortSignal;
 }
 
@@ -57,6 +59,9 @@ export class TerminalRenderer {
       case "turn.failed":
         this.write(`\n[turn error: ${truncate(str(input.error), 200)}]\n`);
         break;
+      case 'prompt.blocked':
+        this.write(`\n[prompt blocked] ${str(input.reason)}\n`);
+        break;
       case "context.compacted": {
         const folded = typeof input.foldedCount === "number" ? input.foldedCount : "?";
         this.write(`\n[~ context compacted — ${folded} messages folded]\n`);
@@ -79,8 +84,10 @@ export class TerminalRenderer {
   async askApproval(req: ApprovalPrompt): Promise<boolean | {allow: boolean; scope: "session" | "project"}> {
     this.write(`\n[permission] ${req.tool} ${truncate(JSON.stringify(req.args ?? {}), 80)}\n`);
     if (req.reason) this.write(`  reason: ${req.reason}\n`);
-    const answer = (await this.promptKey("Allow? [y=once / a=session / p=project / n=deny] ",req.signal)).trim().toLowerCase();
-    if (answer.startsWith("a") || answer.startsWith("p")) return { allow: true, scope: answer.startsWith("p") ? "project" : "session" };
+    if (req.document) this.write(`${req.document}\n`);
+    const prompt = req.onceOnly ? 'Allow? [y=once / n=deny] ' : 'Allow? [y=once / a=session / p=project / n=deny] ';
+    const answer = (await this.promptKey(prompt, req.signal)).trim().toLowerCase();
+    if (!req.onceOnly && (answer.startsWith("a") || answer.startsWith("p"))) return { allow: true, scope: answer.startsWith("p") ? "project" : "session" };
     return answer.startsWith("y");
   }
 

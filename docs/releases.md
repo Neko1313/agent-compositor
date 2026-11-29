@@ -20,7 +20,7 @@ plugin major. Existing scoped plugin settings remain separate from installation
 and activation. Conversation history persists; unsent side-agent drafts are
 preserved during navigation but do not survive a process restart.
 
-OpenTUI migration and embedded CPU inference for onboarding remain planned.
+Embedded CPU inference for onboarding remained planned at publication.
 The setup guide itself requires no model call; completing agent tasks requires a
 configured provider. Local CPU diagnostics and passing deterministic checks do
 not establish general model quality or stable 1.0 readiness. See the
@@ -63,88 +63,16 @@ mascot APNG assets, public host API modules, Monty's platform-specific worker,
 and a pinned native Callix executable with its upstream license/provenance.
 The Bun runtime is compiled into the executable. Keep the archive's directories
 together; copying only the executable drops the supplied plugin distribution.
+The archive retains Bun's [version-pinned upstream notice](https://github.com/oven-sh/bun/blob/38afee6c84fcf48c0edb2466aa4b27d287a59c30/LICENSE.md)
+in `licenses/bun/LICENSE.md`. That notice covers Bun's linked libraries and
+describes how to rebuild its JavaScriptCore runtime from the corresponding
+WebKit sources. The package also ships the bundled application, browser assets
+and rebuild instructions in `relink/`. See `relink/README.md` in the archive.
 
-The optional OpenTUI frontend ships as an isolated JavaScript bundle under
-`node_modules/@agent-compositor/renderer-opentui/`, together with its matching
-native library, parser worker, WebAssembly grammars and highlight queries.
-The native build bundles only its declared platform's library; Windows and musl
-packages remain outside the supported archive targets. The lazy renderer loader
-and native-library bootstrap resolve paths from the installed files rather than
-the current working directory. An explicit upstream `OPENTUI_LIB_PATH` override
-is preserved. Native FFmpeg license/source information and bundled dependencies'
-author and patent notices are retained under `licenses/`, including dependencies
-installed beside the renderer workspace at different versions.
-
-Each native job extracts the archive outside the checkout and runs the actual
-OpenTUI app, managers, navigation, cancellation, request-window, selected
-private-controller and editor scenarios through the shared PTY/browser bench. Each
-job also verifies explicit recovery of a queued input after SIGKILL and a retry
-interrupted during a controlled journal write. Reports identify the extracted
-executable by SHA-256 and remain available on failure. These cases use a loopback
-provider and do not prove recovery at every external effect boundary. The selected
-controller gate uses isolated explicit approval/question/form providers with a
-bounded loopback model; it does not select a custom editor, history or placement
-implementation. The matching source command is `npm run visual:opentui-controllers`.
-`npm run visual:opentui-child` adds delegated and managed agent requests in
-native and selected-controller compositions. Source CI and all four native jobs
-run the same CLI scenario against their actual runtime and retain its reports,
-private synthetic receipts, terminal input/output and screenshots on failure.
-It verifies source separation, exact decisions, Main draft ownership, selected
-producer registries and managed input across Main resume and shutdown.
-`npm run visual:opentui-btw` checks the side conversation while Main is running,
-including separate drafts, window reopening and restart. Node 26 CI and all
-four native jobs run this scenario and retain its screenshots and report.
-`npm run visual:opentui-resources` checks live system charts and explicit sample
-sharing while Main is running. Node 26 CI and all four native jobs retain the
-report; the native report identifies the executable, renderer and bundled plugin.
-The additional `npm run visual:opentui-editor` gate selects a custom editor in
-two isolated compositions, covering F2/window ownership, real admission and
-recovery, Unicode checkpoints, canonical reload/resume and expired capabilities.
-It retains native and selected private requests, and checks the actual relocated
-executable and renderer identities. The emulator uses an explicit Unicode 11
-width profile; this does not prove every native terminal's Unicode behavior.
-`npm run visual:opentui-workspace-controllers` adds selected history and placement
-to the same actual-app gate: browse and private forms during a Main question,
-canonical session mutations/resume, real Apply/Save rules, late-focus/target
-guards, hide/cancel/unload, and restart restoration. Source and every native
-job use the same bounded loopback fixture and retain input/output plus identities.
-`npm run visual:opentui-conversation-copies` creates persisted windows through
-the real Ink CLI, then launches OpenTUI against that same isolated storage. Its
-native and selected-controller compositions verify every saved window kind,
-closed identities, shared Main input/request/editor ownership, independent
-scroll, private forms and actual reload/resume/restart. No migration layout or
-journal is manufactured by the fixture. The source job and all four relocated
-native jobs require this gate and preserve its artifacts on failure.
-`npm run visual:opentui-main-draft` checks built-in Main draft recovery, explicit
-review and conflict selection, including keyboard and mouse, rapid submission,
-process termination and normal exit. Source CI and each relocated native job run
-all nine scenarios with a loopback provider and retain their reports.
-`npm run visual:opentui-appearance` adds native/selected compositions for actual
-bundled theme commands, all portable colors/chrome/presentation, contribution
-ordering/removal, exact title-control hits, live Main tool details, private
-requests, Unicode draft ownership and reload/restart. Its bounded loopback
-fixture uses normal plugin services and user input, not UI/Core injections.
-Source and all four relocated native jobs require the same appearance gate.
-Reports, terminal input/output, screenshots and executable/renderer identities
-are retained with the other installed-runtime evidence, including on failure.
-
-`npm run visual:opentui-render` adds the public hook gate in native/selected
-compositions. It exercises the actual bundled theme status override, every public
-site and differently sized copies, default-first asynchronous rendering, normal
-hook-chain validation/effect guards, invalidation, rendered actions/table/tabs/
-raster, private input isolation and stale results across lifecycle changes.
-Source and all four relocated native jobs require this gate and retain its
-actual input/output, screenshots, receipts and executable/renderer identities.
-
-The configured application's OpenTUI checks use the native presentation profile
-of protocol 0.7 through the production asynchronous message path. A separate
-`npm run visual:opentui-wire` gate exercises the compatible public grid
-`source`/`send` client in a real PTY: schema-valid full/diff/flush output,
-focus-routed keyboard/paste/global mouse, and cleanup after EOF, rejection and a
-blocked source. Each native job points `VISUAL_RENDERER_MODULE` at the exact
-relocated archive's renderer entry, recording its hash with the input, ANSI,
-screenshots and process exits. This API-client fixture does not replace the
-configured application's lifecycle scenarios or physical-terminal media checks.
+The executable embeds Ink. Release jobs extract the archive outside the
+checkout and run the packaged executable. The workflow PTY scenario uses
+`VISUAL_EXECUTABLE` to select that executable and exercises the Ink workflow
+view with a bounded loopback provider. See the [visual bench](../tools/visual/README.md#dynamic-workflow-scenario).
 
 User and project plugin directories take precedence over the distribution's
 supplied packages. Since v0.4.0, plugins remain inactive until explicitly enabled

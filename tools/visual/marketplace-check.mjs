@@ -40,21 +40,22 @@ try {
   await wait('Describe your task');
   await page.waitForFunction(()=>!visual.text().includes('0/3 complete'));
   await shot('00-clean-kernel.png');
-  await send('/marketplace');await wait('agent-compositor');await shot('01-default-market.png');
+  await send('/plugin');await wait('0 active · 0 installed');
+  await clickText('Browse marketplace');await wait('agent-compositor');await shot('01-default-market.png');
   report.checks.push('A fresh app has no plugin windows and exposes the offline default marketplace');
-  await send('/extensions install mascot@agent-compositor --project');await wait('Installed inactive.');await shot('02-installed-inactive.png');
+  await send('/extensions install mascot@agent-compositor --project');await wait('Installed and inactive');await shot('02-installed-inactive.png');
   report.checks.push('Installing from the default catalog leaves the package inactive');
   await send('/extensions install todos@agent-compositor --project');await wait('Installed todos');
-  await send('/extensions enable todos --project');await wait('Enabled todos · project');
-  await send('/reload');await wait('0/3 complete');await shot('03-enabled-project.png');
-  report.checks.push('An explicit project-scoped enable activates the Todos UI after reload');
+  await clickText('Enable todos');await wait('Enabled todos · project');
+  await wait('0/3 complete');await wait('1 active · 2 installed');await shot('03-enabled-project.png');
+  report.checks.push('The installation receipt enables Todos in project scope and the terminal applies it automatically');
   const generation=await page.evaluate(()=>visual.generation);
   await page.getByRole('button',{name:'Restart session'}).click();
   await page.waitForFunction(g=>visual.generation>g,generation);await wait('0/3 complete');await shot('04-scope-persisted.png');
   report.checks.push('The project selection survives an actual process restart');
   await send('/extensions disable todos --project');await wait('Disabled todos · project');
-  await send('/reload');await page.waitForFunction(()=>!visual.text().includes('0/3 complete'));await shot('05-disabled.png');
-  report.checks.push('An explicit disable and reload removes the plugin window');
+  await page.waitForFunction(()=>!visual.text().includes('0/3 complete'));await shot('05-disabled.png');
+  report.checks.push('An explicit disable automatically removes the plugin window');
   await send('/marketplace');await clickText('agent-compositor · bundled');
   await wait('Choose a plugin to install.');await clickText('auto-approve');
   await wait('Install inactive');await page.keyboard.press('ArrowRight');await wait('All my projects');await shot('06-install-scope-form.png');await clickText('Install inactive');
@@ -72,7 +73,7 @@ try {
   }
   await send('Work while I manage plugins');await wait('AGENT_BUSY');
   await send('/extensions remove not-installed --project');await wait('remove not-installed queued');
-  await clickText('[Plugins]');await wait('enabled ·');
+  await clickText('[Plugins]');await wait('active ·');
   await clickText('Browse marketplace');await clickText('agent-compositor · bundled');await wait('Search plugins');
   await page.keyboard.type('cost');await wait('Search: cost');
   await page.waitForFunction(()=>visual.text().includes('1 plugins')&&!visual.text().includes('mascot  v'));
@@ -80,13 +81,13 @@ try {
   await clickText('cost  v');await wait('Install cost@agent-compositor');await clickText('Install inactive');
   await wait('Installed cost');await clickText('Manage installed plugin');await wait('Manage cost');await clickText('Apply');
   await wait('Enabled cost');await shot('10-enabled-while-working.png');
-  await clickText('Apply plugin changes');await wait('plugins pending');
+  await wait('plugins pending');
   await shot('11-reload-pending.png');
   await clickInput();await page.keyboard.press('Control+c');
   await wait('Reloaded 2 plugins.');await wait('Only managed extensions');await shot('12-applied-after-interrupt.png');
   report.checks.push('During a held model turn, plugin management stays usable; reload reports a failed deferred removal while applying valid changes');
   await send('Ask before continuing');await wait('AGENT_QUESTION');
-  await clickText('[Plugins]');await wait('enabled ·');
+  await clickText('[Plugins]');await wait('active ·');
   await clickText('Browse marketplace');await clickText('agent-compositor · bundled');await wait('Search plugins');
   await page.keyboard.type('no-such-plugin');await wait('No matching plugins');
   await shot('13-catalog-while-question-pending.png');
@@ -117,21 +118,11 @@ try {
   await page.waitForFunction(()=>!visual.text().includes('Unsent draft'));
   const submitFromInput=async text=>{await page.keyboard.press('Alt+i');await page.keyboard.type(text);await page.waitForFunction(value=>visual.text().split('\n').some(line=>line.includes('› '+value)),text);await page.keyboard.press('Enter');};
   await submitFromInput('/extensions remove cost --project');await wait('Removed cost');
-  await submitFromInput('BARRIER_PENDING_CHECK');await wait('Message queued while');
-  if(await page.evaluate(()=>visual.text().includes('BARRIER_COMPLETED_CHECK')))throw Error('Queued prompt ran before the plugin reload');
-  await shot('18-queued-before-plugin-reload.png');
-  await submitFromInput('/reload');await wait('BARRIER_COMPLETED_CHECK');
+  await submitFromInput('BARRIER_PENDING_CHECK');await wait('BARRIER_COMPLETED_CHECK');
   const conversationHeaders=await page.evaluate(()=>visual.text().split('\n').reduce((total,line)=>total+(line.match(/Conversation/g)??[]).length,0));
   if(conversationHeaders!==1)throw Error(`Expected one conversation view after /chat and reload, found ${conversationHeaders}`);
   await shot('19-queued-after-plugin-reload.png');
-  report.checks.push('A prompt submitted after a plugin file change stays queued and visible until reload, reaches the scripted provider, and /chat keeps a single conversation view');
-  await submitFromInput('/extensions remove todos --project');await wait('Removed todos');
-  await submitFromInput('CANCEL_PENDING_CHECK');await page.waitForFunction(()=>visual.text().includes('CANCEL_PENDING_CHECK')&&visual.text().includes('1 queued'));
-  await page.keyboard.press('Control+c');await wait('Queued messages cancelled');await shot('20-cancel-pending-without-exit.png');
-  if(await page.evaluate(()=>visual.text().includes('CANCEL_SHOULD_NOT_RUN')))throw Error('Cancelled message reached the provider');
-  await submitFromInput('/reload');await page.waitForFunction(()=>{const lines=visual.text().split('\n'),last=lines.findLastIndex(line=>line.includes('/reload'));return last>=0&&lines.slice(last+1).some(line=>line.includes('Reloaded '));});
-  if(await page.evaluate(()=>visual.text().includes('CANCEL_SHOULD_NOT_RUN')))throw Error('Cancelled message ran after reload');
-  report.checks.push('Ctrl+C cancels a prompt waiting behind plugin changes without closing the app or running it after reload');
+  report.checks.push('A prompt submitted after a plugin file change reaches the scripted provider without a manual reload, and /chat keeps a single conversation view');
   report.ok=report.errors.length===0;
 } catch(error){report.errors.push(String(error));await page?.screenshot({path:resolve(output,'failure.png')}).catch(()=>{});}
 finally{

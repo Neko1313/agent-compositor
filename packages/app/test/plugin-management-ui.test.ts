@@ -13,9 +13,9 @@ async function wait(check:()=>boolean){await expect.poll(check,{timeout:5000}).t
 
 it('manages plugins while the model streams, leaves its prompt and turn intact, and applies deferred file changes when idle',async()=>{
  const root=await mkdtemp(join(tmpdir(),'plugin-ui-'));roots.push(root);
- const provider=new ScriptedProvider([{text:'Agent working',hold:true},{text:'Agent working again',hold:true}]);
+ const provider=new ScriptedProvider([{text:'Agent working',hold:true},{text:'Agent working again',hold:true},{text:'Chat still works'}]);
  const app=await buildApp({cwd:root,env:{HOME:join(root,'home')},provider,agentHub:false});apps.push(app);
- const ui=new AppUI(app.createCore,app.reloadPlugins,[],app.commands);uis.push(ui);
+ const ui=new AppUI(app.createCore,app.reloadPlugins,[],app.commands,undefined,{onPluginChanges:app.onPluginChanges});uis.push(ui);
  const messages:WireMessage[]=[];ui.connect(message=>messages.push(message));
  ui.receive(hello('renderer',{surfaces:['terminal'],sites:[],elements:['Text','Layout'],encodings:['jsonl']}));
  await ui.core.start();
@@ -23,7 +23,7 @@ it('manages plugins while the model streams, leaves its prompt and turn intact, 
  const views:any[]=[];ui.core.subscribe(e=>{if(e.kind==='catalog'&&e.event==='ui.surface')views.push(e.input);});
  send('Work on my task');await wait(()=>provider.requests.length===1);
  send('/setup');await wait(()=>views.some(v=>JSON.stringify(v).includes('Connect a model, choose tools, then start a task.')));
- send('/plugins');await wait(()=>views.some(v=>JSON.stringify(v).includes('Browse marketplace')));
+ send('/plugin');await wait(()=>views.some(v=>JSON.stringify(v).includes('Browse marketplace')));
  expect(ui.core.getState()).toBe('running');expect(provider.requests).toHaveLength(1);
  send('/marketplace');await wait(()=>views.some(v=>JSON.stringify(v).includes('Plugin marketplaces')));
  const press=(site:string,key:string)=>ui.core.host.emit('ui.press',{site,key});
@@ -40,22 +40,23 @@ it('manages plugins while the model streams, leaves its prompt and turn intact, 
  ui.core.host.setFormHandler(async(_plugin,form)=>({action:form.title.startsWith('Install')?'install':'apply',values:{scope:'project',...(form.title.startsWith('Install')?{}:{action:'enable'})}}));
  await press(market,'install:todos@agent-compositor');
  expect(JSON.stringify(views.at(-1))).toContain('Installed todos');
+ expect(views.at(-1).view.lines.some((line:any)=>line.action==='enable-installed:project:todos')).toBe(true);
  const setupViews=views.filter(view=>view.title==='Get started').length;
- await press(extensions,'manage:todos');expect(JSON.stringify(views.at(-1))).toContain('Enabled todos');
+ await press(extensions,'enable-installed:project:todos');expect(JSON.stringify(views.at(-1))).toContain('Enabled todos');
  expect(views.filter(view=>view.title==='Get started')).toHaveLength(setupViews+1);
  expect(views.filter(view=>view.title==='Get started').at(-1).placement.focus).toBe(false);
  expect(app.plugins).toHaveLength(0);expect(ui.core.getState()).toBe('running');
  expect(ui.core.getMessages().filter(m=>m.role==='user').map(m=>m.content)).toEqual(['Work on my task']);
- send('/reload');expect(app.plugins).toHaveLength(0);
- provider.release();await ui.settled();expect(app.plugins.map(p=>p.manifest.name)).toContain('todos');
+ provider.release();await wait(()=>app.plugins.some(p=>p.manifest.name==='todos'));
+ await ui.settled();
  send('Keep working');await wait(()=>provider.requests.length===2);
  await press(extensions,'command:/extensions remove todos --project');
  expect(JSON.stringify(views.at(-1))).toContain('remove todos queued');
  const directory=app.plugins.find(p=>p.manifest.name==='todos')!.dir;
- expect(await stat(directory)).toBeTruthy();send('/reload');
- provider.release();await ui.settled();
+ expect(await stat(directory)).toBeTruthy();
+ provider.release();await wait(()=>app.plugins.length===0);await ui.settled();
  expect(await stat(directory).catch(()=>null)).toBeNull();expect(app.plugins).toHaveLength(0);
- expect(provider.requests).toHaveLength(2);
+ send('Chat after removal');await wait(()=>provider.requests.length===3);await ui.settled();
 });
 
 it('defers an actual version update until the active model turn has finished',async()=>{
@@ -75,15 +76,20 @@ it('defers an actual version update until the active model turn has finished',as
  await core.invokeTool('marketplace_control',{action:'add',source:market,scope:'project'});
  await core.invokeTool('extension_control',{action:'install',name:'probe@test-market',scope:'project'});
  await core.invokeTool('extension_control',{action:'enable',name:'probe',scope:'project'});await app.reloadPlugins(core);
+ let reloadAttempts=0;
+ const ui=new AppUI(app.createCore,(owner)=>{reloadAttempts++;return app.reloadPlugins(owner);},[],app.commands,undefined,{onPluginChanges:app.onPluginChanges});uis.push(ui);
  const installed=app.plugins[0].dir;await publish('1.1.0');
  const running=core.submit('Continue the original work');await wait(()=>provider.requests.length===1);
- const surfaces:any[]=[];core.subscribe(e=>{if(e.kind==='catalog'&&e.event==='ui.surface')surfaces.push(e.input);});
- await core.host.emit('ui.press',{site:'plugin-extension-manager-extensions',key:'command:/extensions update probe --project'});
+ const surfaces:any[]=[];ui.core.subscribe(e=>{if(e.kind==='catalog'&&e.event==='ui.surface')surfaces.push(e.input);});
+ await ui.core.host.emit('ui.press',{site:'plugin-extension-manager-extensions',key:'updates'});
+ expect(surfaces.at(-1).view.lines.some((line:any)=>line.action==='update-installed:project:probe')).toBe(true);
+ await ui.core.host.emit('ui.press',{site:'plugin-extension-manager-extensions',key:'update-installed:project:probe'});
  expect(JSON.stringify(surfaces.at(-1))).toContain('update probe queued');
  expect(await readFile(join(installed,'version.txt'),'utf8')).toBe('1.0.0');
- expect(await app.reloadPlugins(core)).toContain('Wait until');
- provider.release();await running;await app.reloadPlugins(core);
- expect(app.plugins[0].manifest.version).toBe('1.1.0');
+ await wait(()=>reloadAttempts>0);
+ expect(await readFile(join(installed,'version.txt'),'utf8')).toBe('1.0.0');
+ provider.release();await running;
+ await wait(()=>app.plugins[0].manifest.version==='1.1.0');await ui.settled();
  expect(await readFile(join(installed,'version.txt'),'utf8')).toBe('1.1.0');expect(provider.requests).toHaveLength(1);
 });
 

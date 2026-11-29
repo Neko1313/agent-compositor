@@ -1,6 +1,6 @@
-import {markdownRows} from "./markdown.js";
+import {markdownRows, StreamingMarkdown} from "./markdown.js";
 import type { UiAppearance, UiTextView } from "@agent-compositor/events";
-import type { RenderMessage } from "@agent-compositor/protocol";
+import { retainRenderRow, type RenderMessage } from "@agent-compositor/protocol";
 import {mergeAppearance} from './appearance-contributions.js';
 
 export const DEFAULT_APPEARANCE = {
@@ -66,6 +66,8 @@ export interface TranscriptBlock {
   tone?: Tone;
   tool?: string;
   callId?: string;
+  turnId?: string;
+  progress?: string;
   args?: string;
   state?: "running" | "done" | "error";
 }
@@ -136,7 +138,34 @@ export function textRows(
     });
 }
 
-const markdownCache=new WeakMap<TranscriptBlock,{text:string;columns:number;theme:Appearance;rows:Row[]}>();
+const markdownCache=new WeakMap<TranscriptBlock,{kind:TranscriptBlock['kind'];text:string;columns:number;theme:Appearance;rows:Row[];stream?:StreamingMarkdown}>();
+
+function transcriptBlockRows(block: TranscriptBlock, columns: number, theme: Appearance): Row[] {
+  if (block.kind === 'tool') {
+    const symbol = block.state === 'done' ? '✓' : block.state === 'error' ? '!' : '…';
+    const tone = block.state === 'done' ? 'success' : block.state === 'error' ? 'danger' : 'muted';
+    const text = block.state === 'running' && block.progress ? block.progress : block.text;
+    const rows = textRows(`${symbol} ${block.tool} · ${text}`, columns, tone);
+    if (theme.presentation.toolDetails && block.args) rows.push(...textRows(block.args, columns, 'muted'));
+    return rows;
+  }
+  if (block.kind === 'notice') return textRows(block.text, columns, block.tone ?? 'muted');
+  let cached = markdownCache.get(block);
+  if (!cached || cached.kind !== block.kind || cached.text !== block.text || cached.columns !== columns || cached.theme !== theme) {
+    const heading: Row = {
+      text: block.kind === 'user' ? theme.presentation.userLabel : theme.presentation.agentLabel,
+      tone: block.kind === 'user' ? 'accent' : 'muted',
+      bold: true,
+    };
+    const previousStream = cached?.columns === columns && cached.theme === theme ? cached.stream : undefined;
+    const stream = block.kind === 'assistant' ? previousStream ?? new StreamingMarkdown(columns, theme) : undefined;
+    const source = clean(block.text);
+    cached = { kind: block.kind, text: block.text, columns, theme, stream,
+      rows: [heading, ...(stream ? stream.rows(source) : markdownRows(source, columns, theme))] };
+    markdownCache.set(block, cached);
+  }
+  return cached.rows;
+}
 
 export function transcriptRows(
   blocks: TranscriptBlock[],
@@ -146,39 +175,43 @@ export function transcriptRows(
   const rows: Row[] = [];
   for (const block of blocks) {
     if (rows.length) rows.push({ text: "" });
-    if (block.kind === "tool") {
-      const symbol =
-        block.state === "done" ? "✓" : block.state === "error" ? "!" : "…";
-      rows.push(
-        ...textRows(
-          `${symbol} ${block.tool} · ${block.text}`,
-          columns,
-          block.state === "error"
-            ? "danger"
-            : block.state === "done"
-            ? "success"
-            : "muted"
-        )
-      );
-      if (theme.presentation.toolDetails && block.args)
-        rows.push(...textRows(block.args, columns, "muted"));
-    } else if (block.kind === "notice")
-      rows.push(...textRows(block.text, columns, block.tone ?? "muted"));
-    else {
-      rows.push({
-        text:
-          block.kind === "user"
-            ? theme.presentation.userLabel
-            : theme.presentation.agentLabel,
-        tone: block.kind === "user" ? "accent" : "muted",
-        bold: true,
-      });
-      let cached=markdownCache.get(block);
-      if(!cached||cached.text!==block.text||cached.columns!==columns||cached.theme!==theme){cached={text:block.text,columns,theme,rows:markdownRows(clean(block.text),columns,theme)};markdownCache.set(block,cached);}
-      rows.push(...cached.rows);
-    }
+    rows.push(...transcriptBlockRows(block, columns, theme));
   }
   return rows;
+}
+
+/** Read only enough blocks from the tail to fill the conversation viewport. */
+export function transcriptViewport(
+  blocks: TranscriptBlock[], columns: number, theme: Appearance, height: number, offset: number, prefix: Row[],
+): Row[] {
+  const separator: Row[] = [{ text: '' }];
+  const groups: Row[][] = [];
+  // Scroll intents can use fractional rows. The former slice truncated the end index.
+  let skip = Math.max(0, Math.ceil(offset));
+  let room = height;
+  function takeTail(rows: Row[]) {
+    if (skip >= rows.length) { skip -= rows.length; return; }
+    const end = rows.length - skip;
+    const start = Math.max(0, end - room);
+    groups.push(rows.slice(start, end));
+    room -= end - start;
+    skip = 0;
+  }
+  for (let i = blocks.length - 1; i >= 0 && room; i--) {
+    takeTail(transcriptBlockRows(blocks[i], columns, theme));
+    if (i && room) takeTail(separator);
+  }
+  if (room) takeTail(prefix);
+  if (!room || !offset) return groups.reverse().flat();
+
+  // The requested scroll would go past the first complete viewport.
+  const head = prefix.slice(0, height);
+  for (let i = 0; i < blocks.length && head.length < height; i++) {
+    if (i) head.push(separator[0]);
+    if (head.length === height) break;
+    head.push(...transcriptBlockRows(blocks[i], columns, theme).slice(0, height - head.length));
+  }
+  return head;
 }
 
 /** Simple inline Markdown in the default view; plugins can replace the entire view. */
@@ -188,41 +221,90 @@ export function gridFrom(
   columns: number,
   literal = false
 ): Grid {
-  return rows.map((row) => {
-    if(row.actions)return Array.from(clean(row.text)).slice(0,columns).map((ch,index)=>{
-      const range=row.actions!.find(range=>index>=range.start&&index<range.end);
-      return{ch,fg:range?.disabled?theme.colors.muted:range?.focused?theme.colors.selectionText:range?.selected?theme.colors.accent:theme.colors.muted,
-        ...(range?.focused&&!range.disabled?{bg:theme.colors.selectionBackground}:{}),...(range?.selected&&!range.disabled?{bold:true,underline:true}:{})};
+  return rows.map(row => gridRowFrom(row, theme, columns, literal));
+}
+
+/** Cache the visible cells of a surface at its current width and appearance. */
+export class PaintedSurfaceRows {
+  private previous?: { rows: readonly Row[]; grid: Grid; theme: Appearance; columns: number; literal: boolean };
+
+  paint(rows: readonly Row[], theme: Appearance, columns: number, literal: boolean): Grid {
+    const last = this.previous;
+    const previous = last?.theme === theme && last.columns === columns && last.literal === literal ? last : undefined;
+    let rowIndex: Map<string | Grid[number], number[]> | undefined;
+    let unchanged = previous?.rows.length === rows.length;
+    const grid = rows.map((row, index) => {
+      const before = previous?.rows[index];
+      if (before && previous && equalPaintedRow(before, row)) return previous.grid[index];
+      unchanged = false;
+      if (previous && !row.actions) {
+        // A viewport shift changes row coordinates. Match the prior viewport
+        // before generating new cells for content that just moved.
+        if (!rowIndex) {
+          const candidates = new Map<string | Grid[number], number[]>();
+          previous.rows.forEach((candidate, position) => {
+            if (candidate.actions) return;
+            const key = candidate.cells ?? candidate.text;
+            const positions = candidates.get(key);
+            if (positions) positions.push(position);
+            else candidates.set(key, [position]);
+          });
+          rowIndex = candidates;
+        }
+        const moved = rowIndex.get(row.cells ?? row.text)?.find(position => equalPaintedRow(previous.rows[position], row));
+        if (moved !== undefined) return previous.grid[moved];
+      }
+      return retainRenderRow(gridRowFrom(row, theme, columns, literal));
     });
-    if (row.cells) return row.cells.slice(0, columns).map(cell => row.selected
-      ? { ...cell, fg: theme.colors.selectionText, bg: theme.colors.selectionBackground }
-      : cell);
-    const cells: Grid[number] = [];
-    const parts = literal ? [clean(row.text)] : clean(row.text).split(/(`[^`]+`|\*\*[^*]+\*\*)/g);
-    for (const part of parts) {
-      const code =
-        !literal && part.startsWith("`") && part.endsWith("`") && part.length > 1;
-      const strong =
-        !literal && part.startsWith("**") && part.endsWith("**") && part.length > 3;
-      const text = code ? part.slice(1, -1) : strong ? part.slice(2, -2) : part;
-      for (const ch of Array.from(text))
-        cells.push({
-          ch,
-          fg: row.selected ? theme.colors.selectionText : theme.colors[code ? "accent" : row.tone ?? "text"],
-          ...(row.selected ? { bg: theme.colors.selectionBackground } : {}),
-          ...(row.bold || strong ? { bold: true } : {}),
-        });
-    }
-    return cells.slice(0, Math.max(1, columns));
+    if (unchanged && previous) return previous.grid;
+    this.previous = { rows, grid, theme, columns, literal };
+    return grid;
+  }
+}
+
+function equalPaintedRow(a: Row, b: Row): boolean {
+  // Action ranges carry live selection and focus. Repaint them from the current view.
+  if (a.actions || b.actions || a.selected !== b.selected) return false;
+  // Markdown owns its cell arrays and publishes a new one when a row changes.
+  if (a.cells || b.cells) return a.cells === b.cells;
+  return a.text === b.text && a.tone === b.tone && a.bold === b.bold;
+}
+
+function gridRowFrom(row: Row, theme: Appearance, columns: number, literal: boolean): Grid[number] {
+  if(row.actions)return Array.from(clean(row.text)).slice(0,columns).map((ch,index)=>{
+    const range=row.actions!.find(range=>index>=range.start&&index<range.end);
+    return{ch,fg:range?.disabled?theme.colors.muted:range?.focused?theme.colors.selectionText:range?.selected?theme.colors.accent:theme.colors.muted,
+      ...(range?.focused&&!range.disabled?{bg:theme.colors.selectionBackground}:{}),...(range?.selected&&!range.disabled?{bold:true,underline:true}:{})};
   });
+  if (row.cells) return row.cells.slice(0, columns).map(cell => row.selected
+    ? { ...cell, fg: theme.colors.selectionText, bg: theme.colors.selectionBackground }
+    : cell);
+  const cells: Grid[number] = [];
+  const parts = literal ? [clean(row.text)] : clean(row.text).split(/(`[^`]+`|\*\*[^*]+\*\*)/g);
+  for (const part of parts) {
+    const code =
+      !literal && part.startsWith("`") && part.endsWith("`") && part.length > 1;
+    const strong =
+      !literal && part.startsWith("**") && part.endsWith("**") && part.length > 3;
+    const text = code ? part.slice(1, -1) : strong ? part.slice(2, -2) : part;
+    for (const ch of Array.from(text))
+      cells.push({
+        ch,
+        fg: row.selected ? theme.colors.selectionText : theme.colors[code ? "accent" : row.tone ?? "text"],
+        ...(row.selected ? { bg: theme.colors.selectionBackground } : {}),
+        ...(row.bold || strong ? { bold: true } : {}),
+      });
+  }
+  return cells.slice(0, Math.max(1, columns));
 }
 
 /** Allocate the same cell rectangle for graphics and the portable fallback. */
 export function rasterForView(view: UiTextView, columns: number, height: number): RenderMessage['raster'] {
   const image = view.raster;
+  if (!image || columns < 1) return;
   const textCount = view.lines.flatMap(row => wrap(row.text, columns)).length+(view.table?tableRows(view.table,columns).length:0)+tabRows(view.tabs,columns).length;
   const available = Math.max(0, height - textCount);
-  if (!image || !available || columns < 1) return;
+  if (!available) return;
   const scale = Math.min(columns / image.width, available * 2 / image.height, 1);
   const w = Math.max(1, Math.floor(image.width * scale));
   const h = Math.max(1, Math.floor(image.height * scale));

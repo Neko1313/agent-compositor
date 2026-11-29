@@ -6,6 +6,20 @@ export const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 export const repository = 'https://github.com/Neko1313/agent-compositor';
 export const baseUrl = '/agent-compositor/';
 
+export function workspacePackages() {
+  return readdirSync(resolve(root, 'packages'), {withFileTypes:true})
+    .filter(entry => entry.isDirectory())
+    .flatMap(({name}) => {
+      try {
+        const metadata = JSON.parse(readFileSync(resolve(root, 'packages', name, 'package.json'), 'utf8'));
+        return [{directory:name, metadata}];
+      } catch (error) {
+        if (error.code === 'ENOENT') return [];
+        throw error;
+      }
+    }).sort((a,b) => a.directory.localeCompare(b.directory));
+}
+
 export const sections = [
   ['Start here', ['overview', 'getting-started', 'first-plugin']],
   ['Use Compositor', ['agent-features', 'workspaces-and-web', 'state-and-network', 'marketplace']],

@@ -1,7 +1,7 @@
 {
   "name": "slash-commands",
   "version": "1.1.2",
-  "description": "/help, /status, /usage — command palette harvested from Claude Code / Gemini CLI slash-command UX. Drop this folder to remove.",
+  "description": "Show available commands, session state and token usage with /help, /status and /usage.",
   "trust": "trusted",
   "capabilities": [
     "prompt.submit"

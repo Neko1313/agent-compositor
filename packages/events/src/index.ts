@@ -3,6 +3,8 @@ import type { EventDef } from "./define.js";
 import { catalog } from "./catalog/index.js";
 
 export * from "./catalog/index.js";
+export { toolProgressSchema, type ToolProgressEvent } from './catalog/core-turns.js';
+export { scheduledTasksInput, monitorControlInput, monitorSummarySchema, monitorListSchema } from './catalog/background.js';
 
 export type Catalog = typeof catalog;
 
@@ -23,7 +25,7 @@ export function resolve(name: string): EventDef | undefined {
 export type InputOf<E extends EventDef> = z.infer<E["input"]>;
 
 /** Catalog version. Bump per semver; events carry `since`. */
-export const CATALOG_VERSION = "0.33.0";
+export const CATALOG_VERSION = "0.34.0";
 
 export * from "./forms.js";
 

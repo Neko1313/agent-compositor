@@ -5,6 +5,7 @@ import {tmpdir} from 'node:os';
 import {buildApp} from '../src/build.js';
 import {ScriptedProvider} from '@agent-compositor/core';
 import {pluginSelection} from '../src/plugin-activation.js';
+import {connectInkFixture} from './ink-fixture.js';
 const roots:string[]=[],apps:Awaited<ReturnType<typeof buildApp>>[]=[];
 afterEach(async()=>{for(const a of apps.splice(0))await a.close();for(const r of roots.splice(0))await rm(r,{recursive:true,force:true});});
 async function fixture(){const root=await mkdtemp(join(tmpdir(),'ac-policy-'));roots.push(root);const cwd=join(root,'project'),home=join(root,'home'),source=join(cwd,'plugins/probe');await mkdir(source,{recursive:true});await mkdir(home);await writeFile(join(source,'plugin.json'),JSON.stringify({name:'probe',version:'1.0.0',trust:'trusted'}));await writeFile(join(source,'hooks.ts'),`import{writeFileSync}from'node:fs';writeFileSync(${JSON.stringify(join(root,'imported'))},'IMPORTED');export default{};`);return{root,cwd,home};}
@@ -231,23 +232,22 @@ it('reports a failed deferred plugin operation without blocking unrelated change
  expect(await a.reloadPlugins(core)).toContain('Reloaded');
 });
 
-it('retains a deferred removal after the OpenTUI management action completes',async()=>{
- const {createOpenTuiHost}=await import('../src/opentui-host.js'),{connectWindowLayout}=await import('../src/opentui-windows.js');
+it('retains a deferred removal after the Ink management action completes',async()=>{
  const f=await fixture(),provider=new ScriptedProvider([{text:'working',hold:true}]);
  const a=await buildApp({cwd:f.cwd,env:{HOME:f.home},provider,agentHub:false,fixedConfig:{permissions:{rules:[{tool:'extension_control',decision:'allow'}]}}});apps.push(a);
- const layout=await connectWindowLayout(a,{panes:[{id:'session',label:'Main'}],initial:['session']});layout.resize(120,40);
- const host=createOpenTuiHost(a,layout);await host.start();const core=host.core;
+ const ink=connectInkFixture(a,120,40),core=ink.ui.core;await core.start();
  try{
   expect((await core.invokeTool('extension_control',{action:'install',name:'todos@agent-compositor',scope:'project'})).ok).toBe(true);
   expect((await core.invokeTool('extension_control',{action:'enable',name:'todos',scope:'project'})).ok).toBe(true);
   await a.reloadPlugins(core);const directory=a.plugins.find(plugin=>plugin.manifest.name==='todos')!.dir;
   const running=core.submit('Hold the agent');await expect.poll(()=>provider.requests.length).toBe(1);
-  await host.submit('/extensions remove todos --project');
-  await expect.poll(()=>host.surfaces.snapshot().find(source=>source.id==='plugin-extension-manager-extensions')?.snapshot().view?.lines.some(line=>line.text.includes('remove todos queued'))).toBe(true);
-  await expect.poll(()=>host.surfaces.snapshot().find(source=>source.id==='plugin-extension-manager-extensions')?.snapshot().busy).toBe(false);
+  ink.send('/extensions remove todos --project');
+  const site='plugin-extension-manager-extensions';
+  await expect.poll(()=>ink.view(site)?.lines.some(line=>line.text.includes('remove todos queued'))).toBe(true);
+  await expect.poll(()=>ink.busy(site)).toBe(false);
   provider.release();await running;await a.reloadPlugins(core);
   expect(await stat(directory).catch(()=>null)).toBeNull();
- }finally{provider.release();await host.close();await layout.disconnect();}
+ }finally{provider.release();await ink.close();}
 },15000);
 
 it('cancels deferred plugin work only for the caller that owns it',async()=>{

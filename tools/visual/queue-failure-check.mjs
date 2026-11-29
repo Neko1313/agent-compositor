@@ -15,8 +15,12 @@ try{
  await wait('Describe your task');
  if(!process.env.VISUAL_INPUT_WRITE_FAIL){await send('HOLD_FOR_RECOVERY');await wait('RECOVERY_HOLDING');}
  await send('UNSAVED_FOLLOWUP');await wait('Message was not accepted');
+ await wait('Unconfirmed send');
  await page.waitForFunction(()=>visual.text().split('\n').some(line=>line.includes('› UNSAVED_FOLLOWUP')));
  await shot('01-queue-write-failure.png');
- report.checks.push('A rejected input journal write returns the unaccepted message to the Ink editor');report.ok=!report.errors.length;
+ await page.keyboard.press('Alt+d');
+ await page.waitForFunction(()=>!visual.text().includes('Unconfirmed send'));
+ if(await page.evaluate(()=>visual.text().includes('RECOVERY_RETRIED')))throw Error('Opening a saved draft dispatched a prompt');
+ report.checks.push('A rejected input journal write keeps the message available for explicit review');report.ok=!report.errors.length;
 }catch(error){report.errors.push(String(error));await page?.screenshot({path:resolve(output,'failure.png')}).catch(()=>{});}
 finally{await browser?.close();if(server&&server.exitCode===null){const end=new Promise(done=>server.once('exit',done));server.kill('SIGTERM');await end;}await writeFile(resolve(output,'report.json'),JSON.stringify(report,null,2)+'\n');console.log(JSON.stringify(report,null,2));if(!report.ok)process.exitCode=1;}

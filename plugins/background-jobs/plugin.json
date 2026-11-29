@@ -2,8 +2,9 @@
   "name": "background-jobs",
   "version": "0.1.0",
   "description": "Event-driven completion subscriptions for background exec shells: wake the originating agent or notify the user without model polling.",
+  "commands": [{ "name": "/loop", "description": "Manage scheduled agent prompts", "usage": "/loop <interval> <prompt> | /loop list | /loop cancel <id>" }],
   "trust": "trusted",
-  "provides": ["service.background.jobs"],
+  "provides": ["service.background.jobs", "service.scheduled.tasks"],
   "capabilities": ["tool", "shell.completed", "tool.result", "session.start", "session.reload", "session.end"],
   "compositor": {"standard": 1, "apiVersion": 1}
 }

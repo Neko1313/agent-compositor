@@ -8,6 +8,10 @@
     ".": {
       "types": "./src/index.ts",
       "default": "./src/index.ts"
+    },
+    "./workflow-source": {
+      "types": "./src/workflow-source.ts",
+      "default": "./src/workflow-source.ts"
     }
   },
   "scripts": {
@@ -18,6 +22,7 @@
     "@agent-compositor/hooks": "^0.3.0",
     "@agent-compositor/runtime": "^0.1.0",
     "@agent-compositor/session": "^0.1.0",
+    "acorn": "8.19.0",
     "zod": "^4.6.7"
   }
 }

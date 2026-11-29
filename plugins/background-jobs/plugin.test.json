@@ -12,7 +12,8 @@
   "profiles": {
     "components": [
       "hook",
-      "tool"
+      "tool",
+      "command"
     ],
     "traits": [
       "subprocess",
@@ -100,6 +101,10 @@
       "kind": "deterministic",
       "requirements": [
         "tool.success",
+        "command.intended",
+        "command.unrelated",
+        "command.repeat",
+        "command.failure",
         "process.success",
         "hook.repeat",
         "mutation.result",
@@ -141,6 +146,10 @@
       "kind": "artifact",
       "requirements": [
         "tool.success",
+        "command.intended",
+        "command.unrelated",
+        "command.repeat",
+        "command.failure",
         "process.success",
         "hook.repeat",
         "mutation.result",

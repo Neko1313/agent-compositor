@@ -6,7 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { installCallix } from '../../plugins/callix/distribution.mjs';
 import { copyPluginResources } from './resources.mjs';
 import {copyLicenseNotices} from './licenses.mjs';
-import {openTuiRenderer, openTuiNativeExternals, writeOpenTuiBundle} from './opentui.mjs';
+import { compileCompositor } from './compile.mjs';
 const root = fileURLToPath(new URL('../../', import.meta.url));
 process.chdir(root);
 const pkg = JSON.parse(await readFile('package.json', 'utf8'));
@@ -16,25 +16,17 @@ if (app.version !== pkg.version) throw new Error('Root and app versions must mat
 if (process.env.RELEASE_TAG && process.env.RELEASE_TAG !== version) throw new Error('Tag must match package versions');
 const platform = `${process.platform}-${process.arch}`;
 if (!['linux-x64', 'linux-arm64', 'darwin-x64', 'darwin-arm64'].includes(platform)) throw new Error(`Unsupported platform: ${platform}`);
-const output = resolve('dist/release');
+const output = resolve(process.env.COMPOSITOR_RELEASE_OUTPUT ?? 'dist/release');
 const stage = join(output, platform, 'compositor');
 await rm(join(output, platform), { recursive: true, force: true });
 await mkdir(stage, { recursive: true });
 const exists = path => access(path).then(() => true, () => false);
-async function bundle(entry, outfile, external = [openTuiRenderer]) {
-  const result = await Bun.build({ entrypoints: [entry], target: 'bun', format: 'esm', external });
+async function bundle(entry, outfile) {
+  const result = await Bun.build({ entrypoints: [entry], target: 'bun', format: 'esm' });
   if (!result.success) throw new AggregateError(result.logs, `Cannot bundle ${entry}`);
   if (result.outputs.length !== 1) throw new Error(`Unexpected assets in ${entry}`);
   await writeFile(outfile, Buffer.from(await result.outputs[0].arrayBuffer()));
 }
-// Keep OpenTUI lazy. Bundle its JS once and retain every native/parser asset;
-// disk packages with bare scoped imports are not relocatable in standalone Bun.
-const rendererDest = join(stage, 'node_modules', openTuiRenderer);
-await mkdir(rendererDest, {recursive: true});
-const rendererMetadata = JSON.parse(await readFile('packages/renderer-opentui/package.json', 'utf8'));
-const rendererBuild = await Bun.build({entrypoints: ['packages/renderer-opentui/src/run.tsx'], target: 'bun', format: 'esm', external: openTuiNativeExternals(platform), metafile: true});
-await writeOpenTuiBundle(rendererBuild, rendererDest, platform);
-await writeFile(join(rendererDest, 'package.json'), JSON.stringify({name: rendererMetadata.name, version: rendererMetadata.version, type: 'module', main: './index.js', exports: './index.js'}) + '\n');
 // Plugins remain external and replaceable; compile their dependencies into each entry.
 for (const name of await readdir('plugins')) {
   const source = join('plugins', name), dest = join(stage, 'plugins', name);
@@ -70,17 +62,23 @@ for (const name of await readdir('packages')) {
   const source = join('packages', name);
   if (!await exists(join(source, 'src/index.ts'))) continue;
   const metadata = JSON.parse(await readFile(join(source, 'package.json'), 'utf8'));
-  if (metadata.name === openTuiRenderer) continue;
   const dest = join(stage, 'node_modules', metadata.name);
   await mkdir(dest, { recursive: true });
   await bundle(join(source, 'src/index.ts'), join(dest, 'index.js'));
   await writeFile(join(dest, 'package.json'), JSON.stringify({ name: metadata.name, version: metadata.version, type: 'module', main: './index.js', exports: './index.js' }) + '\n');
 }
 // Preserve third-party license texts for bundled modules as well as disk modules.
-await copyLicenseNotices(root,join(stage,'licenses'),undefined,Object.keys(rendererBuild.metafile.inputs));
-const command = ['build', '--compile', 'packages/app/src/bin.ts', '--external', openTuiRenderer, '--outfile', join(stage, 'compositor')];
-if (process.arch === 'x64') command.push(`--target=bun-${process.platform === 'darwin' ? 'darwin' : 'linux'}-x64-baseline`);
-execFileSync(process.execPath, command, { stdio: 'inherit' });
+const lock = JSON.parse(await readFile('package-lock.json', 'utf8'));
+const installedDependencies = Object.keys(lock.packages)
+  .filter(path => path.startsWith('node_modules/') || path.includes('/node_modules/'))
+  .map(path => join(path, 'package.json'));
+await copyLicenseNotices(root, join(stage, 'licenses'), installedDependencies);
+// The executable also embeds the compiler runtime, outside the npm inventory.
+await mkdir(join(stage, 'licenses', 'bun'), { recursive: true });
+await cp(join('tools/release/notices', `bun-${Bun.version}.md`), join(stage, 'licenses', 'bun', 'LICENSE.md'));
+await cp('tools/release/notices/webkit-d6375c72-COPYING.LIB', join(stage, 'licenses', 'bun', 'COPYING.JavaScriptCore'));
+await compileCompositor(join(stage, 'compositor'), process.arch === 'x64' ? `bun-${process.platform}-x64-baseline` : undefined, join(stage, 'relink'));
+await cp('tools/release/notices/RELINK.md', join(stage, 'relink', 'README.md'));
 for (const file of ['LICENSE', 'README.md', 'install.sh']) await cp(file, join(stage, file));
 await writeFile(join(stage, 'VERSION'), version + '\n');
 const archive = `compositor-${platform}.tar.gz`;

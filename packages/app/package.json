@@ -1,6 +1,6 @@
 {
   "name": "@agent-compositor/app",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "description": "The assembled agent: config → provider → disk plugins → session store → REPL. This is the sway-analog entrypoint the libraries exist for.",
   "type": "module",
   "main": "./src/index.ts",
@@ -12,7 +12,7 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "build:binary": "bun build --compile src/bin.ts --external @agent-compositor/renderer-opentui --outfile ../../dist/compositor",
+    "build:binary": "bun ../../tools/release/compile.mjs ../../dist/compositor",
     "start": "bun src/bin.ts --cwd ../.."
   },
   "dependencies": {
@@ -27,13 +27,19 @@
     "@agent-compositor/protocol": "^0.1.0",
     "@agent-compositor/provider": "^0.1.0",
     "@agent-compositor/renderer-ink": "^0.1.0",
-    "@agent-compositor/renderer-opentui": "^0.1.0",
     "@agent-compositor/session": "^0.1.0",
     "@agent-compositor/skills": "^0.1.0",
     "@agent-compositor/tools": "^0.1.0",
     "ajv": "^8.20.0",
+    "ignore": "^7.0.14",
+    "js-yaml": "^4.3.2",
     "marked": "^18.1.3",
+    "picomatch": "^4.0.7",
     "react-devtools-core": "^8.0.0",
     "string-width": "^8.3.0"
+  },
+  "devDependencies": {
+    "@types/js-yaml": "^4.0.9",
+    "@types/picomatch": "^4.0.3"
   }
 }

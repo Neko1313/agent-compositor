@@ -1,5 +1,7 @@
 export {
   SkillRegistry,
+  isManualSkill,
+  skillDescription,
   splitFrontmatter,
   type SkillDetail,
   type SkillRegistryConfig,

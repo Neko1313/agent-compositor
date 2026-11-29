@@ -1,11 +1,12 @@
-import {it,expect,afterEach} from 'vitest';
+import {it,expect,afterEach,vi} from 'vitest';
 import {mkdtemp,rm,readFile,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {ScriptedProvider} from '@agent-compositor/core';
 import {buildAppWithPlugins as buildApp} from './plugin-fixture.js';
+import {cronSchedule} from '../../../plugins/background-jobs/cron.js';
 const roots:string[]=[],apps:Awaited<ReturnType<typeof buildApp>>[]=[];
-afterEach(async()=>{for(const app of apps.splice(0))await app.close();for(const root of roots.splice(0))await rm(root,{recursive:true,force:true});});
+afterEach(async()=>{for(const app of apps.splice(0))await app.close();vi.useRealTimers();for(const root of roots.splice(0))await rm(root,{recursive:true,force:true});});
 async function poll(test:()=>Promise<boolean>){const until=Date.now()+5000;while(Date.now()<until){if(await test())return;await new Promise(r=>setTimeout(r,10));}throw Error('Background condition did not settle');}
 async function setup(mode:'wake'|'notify'='wake',provider=new ScriptedProvider([{text:'Completion reviewed'}]),config:any={}){
  const cwd=await mkdtemp(join(tmpdir(),'background-jobs-'));roots.push(cwd);
@@ -15,6 +16,96 @@ async function setup(mode:'wake'|'notify'='wake',provider=new ScriptedProvider([
  const events:any[]=[];core.subscribe(event=>events.push(event));return{app,core,cwd,provider,events};
 }
 async function launch(core:Awaited<ReturnType<typeof setup>>['core'],command:string,timeoutMs=3000){const result=await core.invokeTool('exec',{command,background:true,timeoutMs});expect(result.ok).toBe(true);return(result.output as any).shellId as string;}
+
+it('validates cron ranges, handles Sunday aliases and finds leap days in local time', () => {
+ const before = new Date(2026, 0, 3, 23, 59).getTime();
+ expect(cronSchedule('0 0 * * 7')(before)).toBe(new Date(2026,0,4).getTime());
+ expect(cronSchedule('0 12 29 2 *')(before)).toBe(new Date(2028,1,29,12).getTime());
+ expect(cronSchedule('0 12 31 2 *')(before)).toBeUndefined();
+ expect(() => cronSchedule('*/0 25 * * *')).toThrow('cron');
+ expect(() => cronSchedule('0 0 * * * *')).toThrow('five');
+});
+
+it('queues at most one firing per schedule and runs it after queued user input', async () => {
+ const provider = new ScriptedProvider([{text:'Holding',hold:true},{text:'User first'},{text:'Scheduled last'}]);
+ const f = await setup('wake',provider);
+ vi.useFakeTimers({toFake:['Date','setTimeout','clearTimeout']});
+ vi.setSystemTime(new Date(2026,0,1,12,0,59));
+ const create = await f.core.invokeTool('scheduled_tasks',{action:'create',cron:'* * * * *',prompt:'Summarize the fixture'});
+ expect(create).toMatchObject({ok:true,output:{recurring:true,nextAt:new Date(2026,0,1,12,1).getTime()}});
+ const open = f.core.submit('User is still speaking');
+ try {
+  await vi.waitFor(() => expect(provider.requests).toHaveLength(1));
+  await vi.advanceTimersByTimeAsync(1100);
+  const queued = () => f.events.filter(event => event.event === 'prompt.queued' && event.input.text?.startsWith('Scheduled task'));
+  await vi.waitFor(() => expect(queued()).toHaveLength(1));
+  await vi.advanceTimersByTimeAsync(61_000);
+  await vi.waitFor(async () => {
+   const listed = await f.core.invokeUserTool('scheduled_tasks',{action:'list'});
+   expect(listed).toMatchObject({ok:true,output:{tasks:[{nextAt:new Date(2026,0,1,12,3).getTime()}]}});
+  });
+  expect(queued()).toHaveLength(1);
+  await f.core.submit('User queued first');
+  provider.release();
+  await vi.waitFor(() => expect(provider.requests).toHaveLength(3));
+  expect(provider.requests[1].messages.at(-1)?.content).toBe('User queued first');
+  expect(provider.requests[2].messages.at(-1)?.content).toContain('Summarize the fixture');
+ } finally {provider.release();await open;}
+});
+
+it('runs slash management without the model and cancels a pending one-shot', async () => {
+ const provider = new ScriptedProvider([{text:'Holding',hold:true}]);
+ const f = await setup('wake',provider);
+ vi.useFakeTimers({toFake:['Date','setTimeout','clearTimeout']});
+ vi.setSystemTime(new Date(2026,0,1,12,0,59));
+ await f.core.submit('/loop 5m Check local fixture notes');
+ expect(f.core.getMessages().at(-1)?.content).toMatch(/^Scheduled task /);
+ await f.core.submit('/loop list');
+ expect(f.core.getMessages().at(-1)?.content).toContain('*/5 * * * *');
+ expect(provider.requests).toHaveLength(0);
+ const one = await f.core.invokeTool('scheduled_tasks',{action:'create',cron:'* * * * *',prompt:'One-shot fixture',recurring:false});
+ const id = (one.output as {id:string}).id;
+ const open = f.core.submit('User holds the turn');
+ try {
+  await vi.waitFor(() => expect(provider.requests).toHaveLength(1));
+  await vi.advanceTimersByTimeAsync(1100);
+  await vi.waitFor(() => expect(f.events.some(event => event.event === 'prompt.queued' && event.input.text?.includes('One-shot fixture'))).toBe(true));
+  expect(await f.core.invokeUserTool('scheduled_tasks',{action:'delete',id})).toMatchObject({ok:true,output:{id,deleted:true}});
+  provider.release();
+  await open;
+  await vi.advanceTimersByTimeAsync(50);
+  expect(provider.requests).toHaveLength(1);
+ } finally {provider.release();await open;}
+});
+
+it('restores only the owning session and advances missed recurring schedules', async () => {
+ const f = await setup();
+ vi.useFakeTimers({toFake:['Date','setTimeout','clearTimeout']});
+ vi.setSystemTime(new Date(2026,0,1,12,0,59));
+ for (const [cron,recurring] of [['* * * * *',true],['* * * * *',false],['*/5 * * * *',false]] as const) {
+  expect(await f.core.invokeTool('scheduled_tasks',{action:'create',cron,recurring,prompt:'Read the fixture'})).toMatchObject({ok:true});
+ }
+ const sessionId = f.core.sessionId;
+ await f.app.close();
+ apps.splice(apps.indexOf(f.app),1);
+ vi.setSystemTime(new Date(2026,0,1,12,2,59));
+ const app = await buildApp({cwd:f.cwd,env:{HOME:join(f.cwd,'home')},agentHub:false,provider:f.provider,
+  pluginDirs:[join(process.cwd(),'plugins/background-jobs')],resumeSessionId:sessionId});
+ apps.push(app);
+ const resumed = app.createCore(async () => true);
+ await resumed.start();
+ expect(resumed.sessionId).toBe(sessionId);
+ expect(await resumed.invokeTool('scheduled_tasks',{action:'list'})).toMatchObject({ok:true,output:{tasks:[
+  {recurring:true,nextAt:new Date(2026,0,1,12,3).getTime()},
+  {recurring:false,nextAt:new Date(2026,0,1,12,5).getTime()},
+ ]}});
+ const other = await buildApp({cwd:f.cwd,env:{HOME:join(f.cwd,'home')},agentHub:false,provider:f.provider,
+  pluginDirs:[join(process.cwd(),'plugins/background-jobs')]});
+ apps.push(other);
+ expect(await other.createCore(async () => true).invokeTool('scheduled_tasks',{action:'list'}))
+  .toMatchObject({ok:true,output:{tasks:[]}});
+ expect(f.provider.requests).toHaveLength(0);
+});
 it('wakes exactly once after completion with zero model requests while waiting',async()=>{
  const f=await setup();const id=await launch(f.core,'sleep 0.3; printf COMPLETED');
  expect(f.provider.requests).toHaveLength(0);

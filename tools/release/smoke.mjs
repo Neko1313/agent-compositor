@@ -2,7 +2,7 @@
 import { createServer } from 'node:http';
 import { mkdtemp, readFile, writeFile, mkdir, readdir, rm, access, realpath, cp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -20,13 +20,15 @@ import { smokeEffectCrash } from './effect-crash-smoke.mjs';
 import { smokeApprovals } from './approval-smoke.mjs';
 import { smokePlainControls } from './plain-controls-smoke.mjs';
 import { smokeHeadlessSignals } from './headless-signals-smoke.mjs';
+import { smokeWeb } from './web-smoke.mjs';
 import { readModelResult } from './model-read.mjs';
 const exec = promisify(execFile);
 // Permission rules and guarded edit anchors use canonical paths. macOS aliases
 // /var to /private/var, so fixture allow rules must use the same physical path.
 const temp = await realpath(await mkdtemp(join(tmpdir(), 'compositor-release-')));
 const asset = `compositor-${process.platform}-${process.arch}.tar.gz`;
-const archive = await readFile(resolve('dist/release', asset));
+const output = resolve(process.env.COMPOSITOR_RELEASE_OUTPUT ?? 'dist/release');
+const archive = await readFile(resolve(output, asset));
 const digest = createHash('sha256').update(archive).digest('hex');
 const expected = JSON.parse(await readFile('package.json')).version;
 const installer = resolve('install.sh');
@@ -125,29 +127,34 @@ try {
   await exec('sh', [installer, '--version', `v${expected}`, '--prefix', prefix], options);
   const binary = join(prefix, 'bin/compositor');
   assert.equal((await exec(binary, ['--version'], options)).stdout.trim(), `compositor ${expected}`);
-  const approvalSmoke=await smokeApprovals(binary,resolve('dist/release',`approval-smoke-${process.platform}-${process.arch}.json`));
+  const installed = await realpath(binary);
+  const webSmoke = await smokeWeb(binary, resolve(output, `web-smoke-${process.platform}-${process.arch}.json`));
+  console.log('Installed AG-UI web interface:', JSON.stringify(webSmoke));
+  await assert.rejects(access(join(dirname(installed), 'node_modules', '@agent-compositor', 'renderer-opentui')),
+    { code: 'ENOENT' }, 'Installed terminal UI must not ship a second renderer');
+  const approvalSmoke=await smokeApprovals(binary,resolve(output,`approval-smoke-${process.platform}-${process.arch}.json`));
   console.log('Installed structured approval/refusal:',JSON.stringify(approvalSmoke));
-  const plainControls=await smokePlainControls(binary,resolve('dist/release',`plain-controls-smoke-${process.platform}-${process.arch}.json`));
+  const plainControls=await smokePlainControls(binary,resolve(output,`plain-controls-smoke-${process.platform}-${process.arch}.json`));
   console.log('Installed plain controls and raw approval:',JSON.stringify(plainControls));
-  const headlessSignals=await smokeHeadlessSignals(binary,resolve('dist/release',`headless-signals-smoke-${process.platform}-${process.arch}.json`),{archive:{path:resolve('dist/release',asset),sha256:digest}});
+  const headlessSignals=await smokeHeadlessSignals(binary,resolve(output,`headless-signals-smoke-${process.platform}-${process.arch}.json`),{archive:{path:resolve(output,asset),sha256:digest}});
   console.log('Installed headless signal cleanup:',JSON.stringify(headlessSignals));
-  const discoverySmoke=await smokeDiscovery(binary,resolve('dist/release',`discovery-smoke-${process.platform}-${process.arch}.json`));
+  const discoverySmoke=await smokeDiscovery(binary,resolve(output,`discovery-smoke-${process.platform}-${process.arch}.json`));
   console.log('Installed discovery/read recovery:',JSON.stringify(discoverySmoke));
-  const ignoredDiscovery=await smokeDiscovery(binary,resolve('dist/release',`discovery-ignored-smoke-${process.platform}-${process.arch}.json`),{ignoredParent:true});
+  const ignoredDiscovery=await smokeDiscovery(binary,resolve(output,`discovery-ignored-smoke-${process.platform}-${process.arch}.json`),{ignoredParent:true});
   console.log('Installed discovery under ignored parent:',JSON.stringify(ignoredDiscovery));
-  const editInspect=await smokeEditInspect(binary,resolve('dist/release',`edit-inspect-smoke-${process.platform}-${process.arch}.json`));
+  const editInspect=await smokeEditInspect(binary,resolve(output,`edit-inspect-smoke-${process.platform}-${process.arch}.json`));
   console.log('Installed duplicate-edit inspection:',JSON.stringify(editInspect));
   assert.ok(editInspect.ok,'Installed duplicate-edit inspection failed');
-  const querySmoke=await smokeQueries(binary,resolve('dist/release',`query-smoke-${process.platform}-${process.arch}.json`));
+  const querySmoke=await smokeQueries(binary,resolve(output,`query-smoke-${process.platform}-${process.arch}.json`));
   console.log('Installed query repetition/recovery:',JSON.stringify(querySmoke));
-  const codingSmoke=await smokeCodingVerification(binary,resolve('dist/release',`coding-smoke-${process.platform}-${process.arch}.json`));
+  const codingSmoke=await smokeCodingVerification(binary,resolve(output,`coding-smoke-${process.platform}-${process.arch}.json`));
   console.log('Installed coding verification:',JSON.stringify(codingSmoke));
-  const effectCrash=await smokeEffectCrash(binary,resolve('dist/release',`effect-crash-smoke-${process.platform}-${process.arch}.json`));
+  const effectCrash=await smokeEffectCrash(binary,resolve(output,`effect-crash-smoke-${process.platform}-${process.arch}.json`));
   console.log('Installed effect crash recovery:',JSON.stringify({ok:effectCrash.ok,requests:effectCrash.requests.length,executable:effectCrash.executable}));
-  const rejectedCall=await smokeEffectCrash(binary,resolve('dist/release',`rejected-call-smoke-${process.platform}-${process.arch}.json`),{unknownBeforeEffect:true});
+  const rejectedCall=await smokeEffectCrash(binary,resolve(output,`rejected-call-smoke-${process.platform}-${process.arch}.json`),{unknownBeforeEffect:true});
   console.log('Installed rejected-call recovery:',JSON.stringify({ok:rejectedCall.ok,requests:rejectedCall.requests.length,executable:rejectedCall.executable}));
-  const contextSmoke=await smokeContextTask(binary,resolve('dist/release',`context-smoke-${process.platform}-${process.arch}.json`));
-  const backgroundSmoke=await smokeBackgroundTask(binary,resolve('dist/release',`background-smoke-${process.platform}-${process.arch}.json`));
+  const contextSmoke=await smokeContextTask(binary,resolve(output,`context-smoke-${process.platform}-${process.arch}.json`));
+  const backgroundSmoke=await smokeBackgroundTask(binary,resolve(output,`background-smoke-${process.platform}-${process.arch}.json`));
   console.log('Installed background task retention:',JSON.stringify(backgroundSmoke));
   console.log(`Installed binary context smoke passed: ${JSON.stringify(contextSmoke)}`);
   assert.match((await exec(binary, ['--help'], options)).stdout, /--plugins/);
@@ -169,7 +176,7 @@ try {
   assert.match((await promptedStartup).stdout,/PLAIN_STARTUP_VERIFIED/);assert.equal(startupReviewed,true);assert.equal(JSON.parse(await readFile(startupProofPath,'utf8')).calls,2);
   assert.equal(modelRequests,beforeStartup+1);
   const startupReport={ok:true,processes:2,startupHooks:2,emptyInputModelRequests:0,firstRequestSawStartup:startupReviewed,modelRequests:modelRequests-beforeStartup};
-  await writeFile(resolve('dist/release',`plain-startup-smoke-${process.platform}-${process.arch}.json`),JSON.stringify(startupReport,null,2)+'\n');
+  await writeFile(resolve(output,`plain-startup-smoke-${process.platform}-${process.arch}.json`),JSON.stringify(startupReport,null,2)+'\n');
   console.log('Installed plain startup:',JSON.stringify(startupReport));
   const marketplaces=await exec(binary,['-p','/marketplace','--output-format','stream-json'],options);
   assert.match(marketplaces.stdout,/agent-compositor/);
@@ -196,6 +203,14 @@ try {
   await exec(binary,['-p','/extensions enable todos --project'],overrideOptions);
   const overridden=exec(binary,['--plain'],overrideOptions);overridden.child.stdin.end();assert.match((await overridden).stdout,/todos@9.0.0/);
   assert.match(await readFile(join(directory,'licenses/omggif/README'),'utf8'),/Permission is hereby granted/);
+  assert.equal(await readFile(join(directory,'licenses/bun/LICENSE.md'),'utf8'),
+    await readFile(join('tools/release/notices',`bun-${Bun.version}.md`),'utf8'));
+  assert.equal(await readFile(join(directory,'licenses/bun/COPYING.JavaScriptCore'),'utf8'),
+    await readFile('tools/release/notices/webkit-d6375c72-COPYING.LIB','utf8'));
+  const relinked = join(temp, 'compositor-relinked');
+  await exec(process.execPath, ['build', '--compile', `--compile-executable-path=${process.execPath}`,
+    `--asset=${join(directory, 'relink/web')}`, join(directory, 'relink/app.js'), '--outfile', relinked]);
+  assert.equal((await exec(relinked, ['--version'])).stdout.trim(), `compositor ${expected}`);
   const gifDirectory=join(project,'gif-assets');await mkdir(gifDirectory);
   const gifBytes=Buffer.alloc(1024),gif=new GifWriter(gifBytes,2,1,{palette:[0,0xff0000],loop:0});
   gif.addFrame(0,0,2,1,[1,1],{delay:2});gif.addFrame(0,0,2,1,[0,1],{delay:3,transparent:0});

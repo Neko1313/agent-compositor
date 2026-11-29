@@ -1,16 +1,16 @@
 # Default plugin market
 
 The compositor ships empty on purpose — behavior is composed from plugins.
-This folder is the **default market**: the features every mainstream agent
-CLI ships, reimplemented as removable plugins over the event chain.
-Harvested from Claude Code, Codex CLI, Gemini CLI, and friends.
+This folder is the **default marketplace**. Compositor implements these
+features as removable plugins over its event API. The references below describe
+related features and design precedents.
 
 Packages are available but off until an explicit user/project activation.
 Use `/marketplace` to install a version, then `/extensions enable NAME --project` (or `--user`), then
 `/reload`. See [plugin standard 1](../docs/plugin-standard.md) for independent
 versions, test plans, releases, updates and rollback. Nothing here is load-bearing.
 
-| Plugin | Feature | Harvested from |
+| Plugin | Feature | Related feature or reference |
 |---|---|---|
 | `slash-commands` | `/help`, `/status`, `/usage` command palette | Claude Code `/`-commands, Gemini `/help /stats` |
 | `memory` | `COMPOSITOR.md` project memory; `# note` appends | `CLAUDE.md`, `GEMINI.md` |

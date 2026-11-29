@@ -152,17 +152,34 @@ describe("default market: unit", () => {
   it("plan-mode: /plan toggles; writes denied while planning; prompts get a reminder", async () => {
     const { $, notifications } = await fake$(tmp);
     const hooks = planMode as unknown as Record<string, (e: any, $: any) => any>;
-    expect(await hooks["prompt.submit"]({ text: "/plan" }, $)).toEqual({ drop: expect.any(String) });
+    expect(await hooks["prompt.submit"]({ text: "/plan", source: "agent" }, $)).toBeUndefined();
+    expect(await hooks["prompt.submit"]({ text: "/plan" }, $)).toBeUndefined();
+    expect(notifications).toHaveLength(0);
+    expect(await hooks["prompt.submit"]({ text: "/plan", source: "user" }, $)).toEqual({ drop: expect.any(String) });
     expect(notifications.at(-1)!.message).toContain("ON");
 
     const denied = await hooks["tool.check"]({ tool: "write", input: { path: "x" } }, $);
     expect(denied).toMatchObject({ decision: "deny" });
     expect(await hooks["tool.check"]({ tool: "read", input: { path: "x" } }, $)).toBeUndefined();
+    for (const tool of ['glob', 'grep', 'code_query', 'tool_help', 'exec_output']) {
+      expect(await hooks['tool.check']({ tool }, $)).toBeUndefined();
+    }
+    expect(await hooks["tool.check"]({ tool: "exec", isReadOnly: true }, $)).toBeUndefined();
+    expect(await hooks["tool.check"]({ tool: "task_plan" }, $)).toBeUndefined();
+    expect(await hooks["tool.check"]({ tool: "workflow_run", input: { action: "status" } }, $)).toBeUndefined();
+    expect(await hooks["tool.check"]({ tool: "workflow_run", input: { action: "retry" }, isReadOnly: true }, $))
+      .toMatchObject({ decision: "deny" });
+    for (const service of ['service.file.write', 'service.agent.spawn', 'service.workflow.javascript.run']) {
+      expect(await hooks[service]({}, $)).toMatchObject({ deny: expect.stringContaining('plan mode is active') });
+    }
+    expect(await hooks['service.agent.spawn']({ detached: true }, $)).toBeUndefined();
 
     const rewritten = (await hooks["prompt.submit"]({ text: "sketch the refactor" }, $)) as { text: string };
     expect(rewritten.text).toContain("[plan mode is ON");
 
-    await hooks["prompt.submit"]({ text: "/plan" }, $); // off again
+    await hooks["prompt.submit"]({ text: "/plan", source: "agent" }, $);
+    expect(await hooks["tool.check"]({ tool: "write", input: { path: "x" } }, $)).toMatchObject({ decision: "deny" });
+    await hooks["prompt.submit"]({ text: "/plan", source: "user" }, $);
     expect(await hooks["tool.check"]({ tool: "write", input: { path: "x" } }, $)).toBeUndefined();
     expect(await hooks["prompt.submit"]({ text: "now do it" }, $)).toBeUndefined();
   });

@@ -33,8 +33,7 @@ export async function inspectDevelopmentBinary(path:string,expected:string) {
   if(!['7f454c46','cffaedfe','feedfacf','cafebabe','bebafeca','cefaedfe'].includes(magic))throw Error('Expected a packaged native Compositor executable, not a source/script launcher');
   const root=resolve(binary,'..'),version=(await readFile(join(root,'VERSION'),'utf8')).trim();
   if(!/^v?\d+\.\d+\.\d+(?:[-+][\w.-]+)?$/.test(version))throw Error('Packaged VERSION is missing or invalid');
-  const renderer=join(root,'node_modules','@agent-compositor','renderer-opentui','index.js');
-  return{path:binary,sha256:expected,bytes:bytes.length,mode:info.mode&0o777,version,renderer:{path:renderer,sha256:hash(await readFile(renderer))}};
+  return{path:binary,sha256:expected,bytes:bytes.length,mode:info.mode&0o777,version};
 }
 
 /** Keep every candidate and receipt. Preparation and execution are distinct. */
@@ -141,7 +140,7 @@ export async function runDevelopment(options:DevelopmentOptions) {
     const grade=await gradeDevelopmentPlugin({project,home,output:join(evidence,'independent-grade'),fixtures,events},{signal:controller.signal});
     const candidate=await developmentInventory(join(project,'plugins','project-checks'));
     const finalBinary=await inspectDevelopmentBinary(options.binary,options.binarySha256);
-    if(finalBinary.renderer.sha256!==binary.renderer.sha256)throw Error('Installed renderer changed during development');
+    if(finalBinary.path!==binary.path||finalBinary.version!==binary.version||finalBinary.mode!==binary.mode)throw Error('Installed executable metadata changed during development');
     for(const name of toolingNames)if(hash(await readFile(new URL(name,import.meta.url)))!==tooling[name])throw Error('Evaluator source changed during development: '+name);
     await exec('tar',['-czf',join(evidence,'authored-plugin.tar.gz'),'-C',project,'plugins/project-checks'],{env:environment,timeout:30000,maxBuffer:64000});
     if(actor?.stopped)failure??=String(controller.signal.reason??'Owned actor stopped');

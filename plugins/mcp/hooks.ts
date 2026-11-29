@@ -1,5 +1,6 @@
 import type { HooksApi } from "@agent-compositor/hooks";
 import type { UiTextView } from "@agent-compositor/events";
+import { isMcpPromptCommand, prepareMcpPrompt, recordMcpPromptResult, runMcpPrompt } from './prompt-command.js';
 
 type Server = {
   name: string;
@@ -9,11 +10,8 @@ type Server = {
 async function configured($: HooksApi): Promise<Server[]> {
   $.state.set("error", "");
   try {
-    const raw =
-      process.env.AGENT_MCP_CONFIG ??
-      ($.storage?.config
-        ? JSON.stringify(await $.storage.config("mcp.json"))
-        : await $.fs.read(".agent-compositor/mcp.json"));
+    const raw = $.storage?.config ? JSON.stringify(await $.storage.config('mcp.json'))
+      : process.env.AGENT_MCP_CONFIG ?? await $.fs.read('.agent-compositor/mcp.json');
     const value = JSON.parse(raw);
     if (
       !value.mcpServers ||
@@ -21,7 +19,9 @@ async function configured($: HooksApi): Promise<Server[]> {
       Array.isArray(value.mcpServers)
     )
       throw new Error("mcpServers must be an object");
-    return Object.keys(value.mcpServers).map((name) => ({ name }));
+    const privateNames = Array.isArray(value.privateServerNames)
+      ? value.privateServerNames.filter((name: unknown): name is string => typeof name === 'string') : [];
+    return [...new Set([...Object.keys(value.mcpServers), ...privateNames])].map(name => ({ name }));
   } catch (error) {
     if ((error as { code?: string }).code !== "ENOENT")
       $.state.set("error", String(error));
@@ -114,11 +114,13 @@ export default {
     $.state.set("servers", await configured($));
     if (($.state.get<Server[]>("servers") ?? []).length) await open($);
   },
-  "prompt.submit": async (event: { text: string }, $: HooksApi) => {
+  "prompt.submit": async (event: { text: string; source?: string; turnId?: string }, $: HooksApi) => {
+    if (isMcpPromptCommand(event.text)) return prepareMcpPrompt(event, $);
     if (event.text.trim() !== "/mcp") return;
     await open($);
     return { drop: "mcp: connections opened" };
   },
+  'service.agent.run': runMcpPrompt,
   "ui.press": async (event: { site: string; key: string }, $: HooksApi) => {
     if (event.site !== "plugin-mcp-connections") return;
     if(event.key.startsWith('command:')){
@@ -150,6 +152,7 @@ export default {
   "tool.result": async (
     event: {
       tool: string;
+      callId?: string;
       ok: boolean;
       output?: { servers?: Server[] };
       error?: string;
@@ -157,6 +160,7 @@ export default {
     $: HooksApi
   ) => {
     if (event.tool !== "mcp_call") return;
+    recordMcpPromptResult(event, $);
     $.state.set("open", true);
     if (event.output?.servers) $.state.set("servers", event.output.servers);
     $.state.set(

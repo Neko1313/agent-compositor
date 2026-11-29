@@ -1,0 +1,630 @@
+diff --git a/node_modules/ink/build/output.js b/node_modules/ink/build/output.js
+--- a/node_modules/ink/build/output.js
++++ b/node_modules/ink/build/output.js
+@@ -1,5 +1,51 @@
+ import stringWidth from 'string-width';
+-import { styledCharsFromTokens, styledCharsToString, tokenize, } from '@alcalzone/ansi-tokenize';
++import { ansiCodesToString, diffAnsiCodes, styledCharsFromTokens, tokenize, } from '@alcalzone/ansi-tokenize';
++const emptyStyles = [];
++const blank = { type: 'char', value: ' ', fullWidth: false, styles: emptyStyles };
++// Within a parsed run, the tokenizer copies the style array for each cell
++// while keeping the same ANSI tokens. Share that array within the run.
++function parseStyledCells(text) {
++    const cells = [];
++    let styles = emptyStyles;
++    for (const cell of styledCharsFromTokens(tokenize(text))) {
++        if (/^\p{Default_Ignorable_Code_Point}+$/u.test(cell.value)) {
++            continue;
++        }
++        const next = cell.styles;
++        if (next.length === 0) {
++            styles = emptyStyles;
++        }
++        else if (styles.length !== next.length || next.some((code, index) => code !== styles[index])) {
++            styles = next;
++        }
++        cell.styles = styles;
++        cells.push(cell);
++    }
++    return cells;
++}
++
++function serializeStyledCells(cells) {
++    let result = '';
++    let styles;
++    for (const cell of cells) {
++        // Wide characters and partially out-of-bounds writes can leave gaps.
++        if (cell === undefined) {
++            continue;
++        }
++        if (cell.styles !== styles) {
++            result += ansiCodesToString(styles === undefined ? cell.styles : diffAnsiCodes(styles, cell.styles));
++            styles = cell.styles;
++        }
++        result += cell.value;
++    }
++    if (styles?.length) {
++        result += ansiCodesToString(diffAnsiCodes(styles, emptyStyles));
++    }
++    return result;
++}
++function sameRowWrites(previous, current) {
++    return previous.length === current.length && current.every((value, index) => value === previous[index]);
++}
+ // Replaces a partially visible wide character with a space that keeps its styles.
+ const blankCell = (cell) => ({
+     ...cell,
+@@ -27,18 +73,84 @@
+         y2: intersectBound(outer.y2, inner.y2, Math.min),
+     };
+ };
++// Text parsing is independent of layout and can be reused across frames.
++// Bound both the amount of text and the number of short entries.
++const textCacheBudget = 64 * 1024;
++const textCacheCost = text => text.length + 64;
++export class OutputTextCache {
++    entries = new Map();
++    size = 0;
++    get(text) {
++        const cached = this.entries.get(text);
++        if (cached !== undefined) {
++            this.entries.delete(text);
++            this.entries.set(text, cached);
++            return cached;
++        }
++        const entry = {
++            characters: parseStyledCells(text),
++            lines: undefined,
++            span: undefined,
++            slice: undefined,
++            lineWidth: undefined,
++            blockWidth: undefined,
++        };
++        const cost = textCacheCost(text);
++        if (cost <= textCacheBudget) {
++            while (this.size + cost > textCacheBudget) {
++                const oldest = this.entries.keys().next().value;
++                this.entries.delete(oldest);
++                this.size -= textCacheCost(oldest);
++            }
++            this.entries.set(text, entry);
++            this.size += cost;
++        }
++        return entry;
++    }
++}
+ class OutputCaches {
+     widths = new Map();
+-    blockWidths = new Map();
+-    styledChars = new Map();
++    constructor(text) {
++        this.text = text;
++    }
+     getStyledChars(line) {
+-        let cached = this.styledChars.get(line);
+-        if (cached === undefined) {
+-            // Standalone invisible Unicode characters must not occupy terminal cells.
+-            cached = styledCharsFromTokens(tokenize(line)).filter(character => !/^\p{Default_Ignorable_Code_Point}+$/u.test(character.value));
+-            this.styledChars.set(line, cached);
++        return this.text.get(line).characters;
++    }
++    getSpan(line) {
++        const entry = this.text.get(line);
++        if (entry.span === undefined) {
++            const runs = [];
++            let width = 0;
++            for (const cell of entry.characters) {
++                width += Math.max(1, this.getStringWidth(cell.value));
++                const previous = runs.at(-1);
++                if (previous?.styles === cell.styles) {
++                    previous.text += cell.value;
++                }
++                else {
++                    runs.push({ styles: cell.styles, text: cell.value });
++                }
++            }
++            entry.span = { width, runs };
+         }
+-        return cached;
++        return entry.span;
++    }
++    getPhysicalLines(text) {
++        const entry = this.text.get(text);
++        if (entry.lines === undefined) {
++            // Preserve styles across explicit newlines before clipping individual rows.
++            const characterLines = [[]];
++            for (const character of entry.characters) {
++                if (character.value === '\n') {
++                    characterLines.push([]);
++                }
++                else {
++                    characterLines.at(-1).push(character);
++                }
++            }
++            entry.lines = characterLines.map(serializeStyledCells);
++        }
++        return entry.lines;
+     }
+     getStringWidth(text) {
+         let cached = this.widths.get(text);
+@@ -48,43 +160,39 @@
+         }
+         return cached;
+     }
++    getLineWidth(line) {
++        const entry = this.text.get(line);
++        return entry.lineWidth ??= this.getStringWidth(line);
++    }
+     getWidestLine(text) {
+-        let cached = this.blockWidths.get(text);
+-        if (cached === undefined) {
++        const entry = this.text.get(text);
++        if (entry.blockWidth === undefined) {
+             let lineWidth = 0;
+             for (const line of text.split('\n')) {
+                 lineWidth = Math.max(lineWidth, this.getStringWidth(line));
+             }
+-            cached = lineWidth;
+-            this.blockWidths.set(text, cached);
++            entry.blockWidth = lineWidth;
+         }
+-        return cached;
++        return entry.blockWidth;
+     }
+ }
+ export default class Output {
+     operations = [];
+-    caches = new OutputCaches();
++    caches;
++    frameCache;
+     width;
+     height;
+     constructor(options) {
+-        const { width, height } = options;
++        const { width, height, textCache = new OutputTextCache(), frameCache } = options;
+         this.width = width;
+         this.height = height;
++        this.caches = new OutputCaches(textCache);
++        this.frameCache = frameCache;
+     }
+-    applyWriteOperation(output, operation, clip) {
++    collectWrites(rows, operation, clip) {
+         const { text, transformers } = operation;
+         let { x, y } = operation;
+-        // Preserve styles across explicit newlines before clipping individual rows.
+-        const characterLines = [[]];
+-        for (const character of this.caches.getStyledChars(text)) {
+-            if (character.value === '\n') {
+-                characterLines.push([]);
+-            }
+-            else {
+-                characterLines.at(-1).push(character);
+-            }
+-        }
+-        let lines = characterLines.map(line => styledCharsToString(line));
++        let lines = this.caches.getPhysicalLines(text);
+         if (clip) {
+             // Two nested clips can intersect to nothing. Nothing is visible, so bail out before slicing.
+             if (isClipEmpty(clip)) {
+@@ -109,7 +217,7 @@
+             if (shouldClipHorizontally) {
+                 lines = lines.map(line => {
+                     const from = x < clip.x1 ? clip.x1 - x : 0;
+-                    const width = this.caches.getStringWidth(line);
++                    const width = this.caches.getLineWidth(line);
+                     const to = x + width > clip.x2 ? clip.x2 - x : width;
+                     return this.sliceLineToColumns(line, from, to);
+                 });
+@@ -128,20 +236,67 @@
+             }
+         }
+         for (let [index, line] of lines.entries()) {
+-            const currentLine = output[y + index];
+-            // Lines above or below the output area have no corresponding pre-initialized row.
+-            if (!currentLine) {
++            const row = y + index;
++            if (!Number.isInteger(row) || row < 0 || row >= rows.length) {
+                 continue;
+             }
+             for (const transformer of transformers) {
+                 line = transformer(line, index + y - operation.y);
+             }
+-            const characters = this.caches.getStyledChars(line);
++            if (line !== '') {
++                (rows[row] ??= []).push(x, line);
++            }
++        }
++    }
++    paintRow(writes, columns) {
++        const spans = [];
++        let end = 0;
++        let ordered = true;
++        for (let index = 0; index < writes.length; index += 2) {
++            const x = writes[index];
++            const span = this.caches.getSpan(writes[index + 1]);
++            if (span.width === 0) continue;
++            if (!Number.isInteger(x) || x < 0 || x + span.width > columns) {
++                return this.paintCells(writes, columns);
++            }
++            if (x < end) ordered = false;
++            spans.push({ x, span });
++            end = x + span.width;
++        }
++        // Borders can emit their right edge before writing inner content.
++        // A disjoint row has the same result in column order.
++        if (!ordered) spans.sort((left, right) => left.x - right.x);
++        let cursor = 0;
++        let result = '';
++        let styles = emptyStyles;
++        for (const {x, span} of spans) {
++            if (x < cursor) return this.paintCells(writes, columns);
++            if (x > cursor) {
++                if (styles.length) result += ansiCodesToString(diffAnsiCodes(styles, emptyStyles));
++                result += ' '.repeat(x - cursor);
++                styles = emptyStyles;
++            }
++            for (const run of span.runs) {
++                if (run.styles !== styles) {
++                    result += ansiCodesToString(diffAnsiCodes(styles, run.styles));
++                    styles = run.styles;
++                }
++                result += run.text;
++            }
++            cursor = x + span.width;
++        }
++        if (styles.length) result += ansiCodesToString(diffAnsiCodes(styles, emptyStyles));
++        return result.trimEnd();
++    }
++    paintCells(writes, columns) {
++        const currentLine = Array(columns).fill(blank);
++        for (let index = 0; index < writes.length; index += 2) {
++            const characters = this.caches.getStyledChars(writes[index + 1]);
+             // Nothing to write (e.g. line was clipped away).
+             if (characters.length === 0) {
+                 continue;
+             }
+-            let offsetX = x;
++            let offsetX = writes[index];
+             // Wide characters (e.g. CJK) occupy two cells: a leading
+             // cell with the character and a trailing placeholder with
+             // value ''. When an overlapping write lands in the middle
+@@ -175,6 +330,7 @@
+                 currentLine[offsetX] = blankCell(currentLine[offsetX]);
+             }
+         }
++        return serializeStyledCells(currentLine).trimEnd();
+     }
+     write(x, y, text, options) {
+         const { transformers } = options;
+@@ -205,9 +361,13 @@
+         if (from >= to) {
+             return '';
+         }
++        const entry = this.caches.text.get(line);
++        // Retain only the latest range per line so successive resizes do not
++        // accumulate slices. Common viewport clips replay the same range.
++        if (entry.slice?.from === from && entry.slice.to === to) return entry.slice.text;
+         const result = [];
+         let column = 0;
+-        for (const character of this.caches.getStyledChars(line)) {
++        for (const character of entry.characters) {
+             const width = this.caches.getStringWidth(character.value);
+             const start = column;
+             column += width;
+@@ -225,23 +385,13 @@
+                 result.push(character);
+             }
+         }
+-        return styledCharsToString(result);
++        const text = serializeStyledCells(result);
++        entry.slice = {from,to,text};
++        return text;
+     }
+     get() {
+-        // Initialize output array with a specific set of rows, so that margin/padding at the bottom is preserved
+-        const output = [];
+-        for (let y = 0; y < this.height; y++) {
+-            const row = [];
+-            for (let x = 0; x < this.width; x++) {
+-                row.push({
+-                    type: 'char',
+-                    value: ' ',
+-                    fullWidth: false,
+-                    styles: [],
+-                });
+-            }
+-            output.push(row);
+-        }
++        const rows = Array(Math.max(0, Math.ceil(this.height) || 0));
++        const columns = Math.ceil(Math.max(0, this.width || 0));
+         const clips = [];
+         for (const operation of this.operations) {
+             if (operation.type === 'clip') {
+@@ -252,20 +402,42 @@
+                 clips.pop();
+             }
+             else {
+-                this.applyWriteOperation(output, operation, clips.at(-1));
++                this.collectWrites(rows, operation, clips.at(-1));
+             }
+         }
+-        const generatedOutput = output
+-            .map(line => {
+-            // See https://github.com/vadimdemedes/ink/pull/564#issuecomment-1637022742
+-            const lineWithoutEmptyItems = line.filter(item => item !== undefined);
+-            return styledCharsToString(lineWithoutEmptyItems).trimEnd();
+-        })
+-            .join('\n');
++        const previous = this.frameCache?.columns === columns ? this.frameCache : undefined;
++        const rendered = this.frameCache ? Array(rows.length) : undefined;
++        const byFirstText = this.frameCache ? new Map() : undefined;
++        // Compare writes after clipping and transforms, in paint order. A removed
++        // or moved write must invalidate the row it used to cover as well.
++        const lines = rows.map((writes, index) => {
++            if (!rendered) {
++                return this.paintRow(writes, columns);
++            }
++            let retained = previous?.rows[index];
++            if (!retained || !sameRowWrites(retained.writes, writes)) {
++                // A scroll can move an already composed row to another position.
++                const candidate = previous?.byFirstText.get(writes[1]);
++                retained = candidate && sameRowWrites(candidate.writes, writes)
++                    ? candidate
++                    : undefined;
++            }
++            const row = retained
++                ? retained
++                : { writes, text: this.paintRow(writes, columns) };
++            rendered[index] = row;
++            byFirstText.set(writes[1], row);
++            return row.text;
++        });
++        if (this.frameCache) {
++            this.frameCache.columns = columns;
++            this.frameCache.rows = rendered;
++            this.frameCache.byFirstText = byFirstText;
++        }
+         return {
+-            output: generatedOutput,
+-            height: output.length,
++            output: lines.join('\n'),
++            height: rows.length,
+         };
+     }
+ }
+-//# sourceMappingURL=output.js.map
+\ No newline at end of file
++//# sourceMappingURL=output.js.map
+diff --git a/node_modules/ink/build/renderer.js b/node_modules/ink/build/renderer.js
+--- a/node_modules/ink/build/renderer.js
++++ b/node_modules/ink/build/renderer.js
+@@ -1,6 +1,7 @@
+ import Yoga from 'yoga-layout';
+ import renderNodeToOutput, { renderNodeToScreenReaderOutput, } from './render-node-to-output.js';
+-import Output from './output.js';
++import Output, { OutputTextCache } from './output.js';
++const renderCaches = new WeakMap();
+ const getVisibleStaticNode = (node) => {
+     // Static output is rendered separately, so ancestor visibility must be checked explicitly.
+     for (let ancestor = node; ancestor; ancestor = ancestor.parentNode) {
+@@ -30,9 +31,16 @@
+                 staticOutput: staticOutput === '' ? '' : `${staticOutput}\n`,
+             };
+         }
++        let caches = renderCaches.get(node);
++        if (caches === undefined) {
++            caches = { text: new OutputTextCache(), frame: {} };
++            renderCaches.set(node, caches);
++        }
+         const output = new Output({
+             width: node.yogaNode.getComputedWidth(),
+             height: node.yogaNode.getComputedHeight(),
++            textCache: caches.text,
++            frameCache: caches.frame,
+         });
+         renderNodeToOutput(node, output, {
+             skipStaticElements: true,
+@@ -47,6 +55,7 @@
+                 height: yogaNode.getComputedTop() +
+                     yogaNode.getComputedHeight() +
+                     yogaNode.getComputedMargin(Yoga.EDGE_BOTTOM),
++                textCache: caches.text,
+             });
+             renderNodeToOutput(staticNode, staticOutput, {
+                 skipStaticElements: false,
+@@ -70,4 +79,4 @@
+     };
+ };
+ export default renderer;
+-//# sourceMappingURL=renderer.js.map
+\ No newline at end of file
++//# sourceMappingURL=renderer.js.map
+diff --git a/node_modules/ink/build/line-update.js b/node_modules/ink/build/line-update.js
+--- a/node_modules/ink/build/line-update.js
++++ b/node_modules/ink/build/line-update.js
+@@ -1,5 +1,6 @@
+ import ansiEscapes from 'ansi-escapes';
+ import stringWidth from 'string-width';
++import { ansiCodesToString, reduceAnsiCodesIncremental, tokenize, undoAnsiCodes } from '@alcalzone/ansi-tokenize';
+ const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+ // eslint-disable-next-line no-control-regex, regexp/no-control-character -- SGR starts with ESC.
+ const sgr = /\u{1B}\[[\d;]*m/gu;
+@@ -8,8 +9,104 @@
+ const control = /\p{Control}/u;
+ // eslint-disable-next-line regexp/no-obscure-range -- The range covers every printable ASCII character.
+ const printableAscii = /^[ -~]*$/u;
++// Ink emits individual SGR attributes and indexed/RGB colors. Other terminal
++// controls and glyphs with terminal-dependent widths use the original path.
++const supportedSgr = /^\x1b\[(?:0|[1-4]|7|9|2[2-479]|[34][0-79]|9[0-7]|10[0-7]|[34]8;(?:5;\d{1,3}|2;\d{1,3};\d{1,3};\d{1,3}))m$/u;
++function parseAsciiRow(input) {
++    if (printableAscii.test(input)) {
++        return { text: input };
++    }
++    let text = '';
++    let offset = 0;
++    let codes = [];
++    const cells = [];
++    for (const match of input.matchAll(sgr)) {
++        const run = input.slice(offset, match.index);
++        if (!printableAscii.test(run) || !supportedSgr.test(match[0])) {
++            return;
++        }
++        appendRun(run);
++        offset = match.index + match[0].length;
++        codes = reduceAnsiCodesIncremental(codes, tokenize(match[0]));
++    }
++    const tail = input.slice(offset);
++    if (codes.length > 0 || !printableAscii.test(tail)) {
++        return;
++    }
++    appendRun(tail);
++    return { text, cells };
++
++    function appendRun(run) {
++        if (!run) {
++            return;
++        }
++        const style = codes.length === 0 ? undefined : {
++            open: ansiCodesToString(codes),
++            close: ansiCodesToString(undoAnsiCodes(codes)),
++        };
++        for (let i = 0; i < run.length; i++) {
++            cells.push(style);
++        }
++        text += run;
++    }
++}
++
++function cellUpdate(before, after, columns) {
++    // Equal widths keep trailing blanks intact. Leave one spare column so
++    // an explicit cursor move can reproduce the end position without a pending wrap.
++    if (!before || !after || before.text.length !== after.text.length || after.text.length >= columns) {
++        return;
++    }
++    const width = after.text.length;
++    const sameCell = i => before.text[i] === after.text[i] && before.cells?.[i]?.open === after.cells?.[i]?.open;
++    let output = '';
++    let cursor = -1;
++    for (let i = 0; i < width;) {
++        if (sameCell(i)) {
++            i++;
++            continue;
++        }
++        if (cursor !== i) {
++            output += ansiEscapes.cursorTo(i);
++        }
++        const start = i;
++        const style = after.cells?.[i++];
++        while (i < width && !sameCell(i) && after.cells?.[i] === style) {
++            i++;
++        }
++        const run = after.text.slice(start, i);
++        output += style ? style.open + run + style.close : run;
++        cursor = i;
++    }
++    return cursor === width ? output : output + ansiEscapes.cursorTo(width);
++}
++
++export default function createLineUpdater() {
++    // Cache recent parse results so moving rows reuse their styles during scroll.
++    const recentRows = new Map();
++    function parsed(row) {
++        if (recentRows.has(row)) {
++            return recentRows.get(row);
++        }
++        const result = parseAsciiRow(row);
++        if (recentRows.size === 256) {
++            recentRows.delete(recentRows.keys().next().value);
++        }
++        recentRows.set(row, result);
++        return result;
++    }
++    return (previous, next, columns) => {
++        const original = prefixUpdate(previous, next, columns);
++        if (!Number.isInteger(columns) || columns < 1 || previous.length > 2048 || next.length > 2048) {
++            return original;
++        }
++        const cells = cellUpdate(parsed(previous), parsed(next), columns);
++        return cells !== undefined && cells.length < original.length ? cells : original;
++    };
++}
++
+ // Build a changed line, leaving its identical styled prefix on screen when safe.
+-export default function lineUpdate(previous, next, columns) {
++function prefixUpdate(previous, next, columns) {
+     // Erase from the first changed column before painting. This clears sparse
+     // gaps without touching an unchanged prefix or erasing after the last glyph.
+     const full = ansiEscapes.cursorTo(0) + ansiEscapes.eraseEndLine + next;
+@@ -83,4 +180,4 @@
+         next.slice(offset);
+     return partial.length < full.length ? partial : full;
+ }
+-//# sourceMappingURL=line-update.js.map
+\ No newline at end of file
++//# sourceMappingURL=line-update.js.map
+diff --git a/node_modules/ink/build/line-update.d.ts b/node_modules/ink/build/line-update.d.ts
+--- a/node_modules/ink/build/line-update.d.ts
++++ b/node_modules/ink/build/line-update.d.ts
+@@ -1 +1 @@
+-export default function lineUpdate(previous: string, next: string, columns: number | undefined): string;
++export default function createLineUpdater(): (previous: string, next: string, columns: number | undefined) => string;
+diff --git a/node_modules/ink/build/log-update.js b/node_modules/ink/build/log-update.js
+--- a/node_modules/ink/build/log-update.js
++++ b/node_modules/ink/build/log-update.js
+@@ -1,6 +1,6 @@
+ import ansiEscapes from 'ansi-escapes';
+ import cliCursor from 'cli-cursor';
+-import lineUpdate from './line-update.js';
++import createLineUpdater from './line-update.js';
+ import { cursorPositionChanged, buildCursorSuffix, buildCursorOnlySequence, buildReturnToBottomPrefix, buildReturnToBottom, buildEraseFrame, hideCursorEscape, } from './cursor-helpers.js';
+ // Count visible lines in a string, ignoring the trailing empty element
+ // that `split('\n')` produces when the string ends with '\n'.
+@@ -107,6 +107,7 @@
+     return render;
+ };
+ const createIncremental = (stream, { showCursor = false } = {}) => {
++    const lineUpdate = createLineUpdater();
+     let previousLines = [];
+     let previousOutput = '';
+     let previousColumns = stream.columns;
+@@ -175,6 +176,7 @@
+         else if (previousLines.length > 1) {
+             buffer.push(ansiEscapes.cursorUp(previousLines.length - 1));
+         }
++        let skippedRows = 0;
+         for (let i = 0; i < visibleCount; i++) {
+             const isLastLine = i === visibleCount - 1;
+             // We do not write lines if the contents are the same. This prevents flickering during renders.
+@@ -183,10 +185,14 @@
+                 // Don't move past the last line when there's no trailing newline,
+                 // otherwise the cursor overshoots the rendered block.
+                 if (!isLastLine || hasTrailingNewline) {
+-                    buffer.push(ansiEscapes.cursorNextLine);
++                    skippedRows++;
+                 }
+                 continue;
+             }
++            if (skippedRows > 0) {
++                buffer.push(skippedRows === 1 ? ansiEscapes.cursorNextLine : `\x1b[${skippedRows}E`);
++                skippedRows = 0;
++            }
+             const nextLine = nextLines[i];
+             const changedLine = areColumnsUnchanged && nextLines.length === previousLines.length
+                 ? lineUpdate(previousLines[i], nextLine, stream.columns)
+@@ -196,6 +202,9 @@
+                 // has no trailing newline (fullscreen mode).
+                 (isLastLine && !hasTrailingNewline ? '' : '\n'));
+         }
++        if (skippedRows > 0) {
++            buffer.push(skippedRows === 1 ? ansiEscapes.cursorNextLine : `\x1b[${skippedRows}E`);
++        }
+         const cursorSuffix = buildCursorSuffix(nextLines.length - 1, activeCursor);
+         buffer.push(cursorSuffix);
+         stream.write(buffer.join(''));
+@@ -263,4 +272,4 @@
+     : createStandard(stream, { showCursor });
+ const logUpdate = { create };
+ export default logUpdate;
+-//# sourceMappingURL=log-update.js.map
+\ No newline at end of file
++//# sourceMappingURL=log-update.js.map

@@ -25,54 +25,11 @@ is under `.impeccable/critique/`; it records provenance and all ten scores.
 | Placement | Use visible focus, reversed Tab, field-specific guidance and safe Escape. Closing an in-flight save does not claim to cancel its side effect. Preserve user-controlled placement and plugin overrides. |
 | Todos/agents/workflows/mascot | Apply readable projection, whole-word wrapping, action navigation and overflow cues through shared contracts. Preserve task order, independent agent behavior, workflow lifecycle and supplied mascot assets. |
 
-The [configured OpenTUI frontend](02-ui.md#experimental-opentui-application-frontend)
-keeps Alt+W Arrange, Windows and Alt+0 Main stable as its window strip scrolls
-horizontally. Its workspace bar precedes navigation and the window strip; occupied
-workspaces carry a literal `*` marker as well as the palette distinction. Nine
-fixed-width workspace targets remain available at 38 columns. The strip contains
-only open windows on the current workspace, including collapsed tiles; the finder
-retains the complete inventory. Empty-workspace guidance points to F2. Arrange
-names the selected window and zoom state, with exit, typing
-and Windows access readable at narrow widths. A warm heavy divider and a separate
-target line identify the same nearest split that keyboard actions change. Saved
-proportions stay distinct from minimum-size-clamped cell geometry; hidden targets
-explain zoom or size limits instead of highlighting a different
-ancestor. The line uses an existing border cell, preserves child titles and adds
-no mouse hit target. Finder and pointer gestures suppress the keyboard cue.
-Its modal input ownership protects
-resident editors and pending questions/approvals. The native finder searches only
-titles and public command names; its query is bounded to 512 UTF-16 units. Queries
-and private form values stay outside model messages and journals. Route activation
-requires a fresh view from the current owner; cancellation or a new selection
-invalidates an older opening. Navigation preserves the saved window tree, ratios
-and closed-window state. Narrow viewports keep every split that fits the shared
-24-column/6-row minimum child rectangle. Only insufficient split areas collapse
-to their focused branch; a narrow terminal can still show multiple row tiles.
-The deterministic preview retains its separate key map.
-
-An available selected editor owns its F2 binding only in focused Main Draft.
-The Windows button and Alt+W then W keep window navigation accessible; Answer
-mode, other windows and unavailable editors retain F2 Windows. Editor frames
-fit their measured composer rectangle beside the original character. Visible
-Accepted, Queued and restored-draft feedback refer to actual input admission,
-independent of the model's later result.
-Zoomed windows keep a visible workspace status and an Alt+W then F return-to-tiles
-hint outside Arrange, so a fullscreen window remains recognizably part of the
-same tiling workspace.
-
-Passive first publication does not take focus unless an explicit placement
-preference requests it. User-opened results respect newer window-navigation
-intent, including selecting the already-focused Main window. Window creation,
-paint and layout saving do not count as new user navigation. A delayed request
-can remain available without interrupting the editor the user selected next.
-
-Private request windows name the actual requesting plugin. Each UI operation
-keeps its own FIFO and resident native question/form state; background input
-opens passively with a separate lifetime. Shared approval cards retain exact
-literal action details and explicit once-only decisions. Only the current
-source/request and focused window admit an answer. Closing preserves the
-request; validation does not reopen a hidden window. Main's selected answer and
-draft remain separate, and private form values stay outside Finder/model/journal.
+The [terminal controls](02-ui.md#shipping-terminal-window-controls) keep
+window arrangement and the searchable inventory separate from draft editing.
+The host routes manual questions and approvals through the input dock. It keeps
+private input within the [selected controller](ui-controllers.md) and exposes
+other window controls while the agent is waiting.
 
 ## Shared plugin contract
 

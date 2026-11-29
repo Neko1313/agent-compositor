@@ -1,6 +1,8 @@
 import type {HooksApi} from '@agent-compositor/hooks';
 import type {AgentCore} from '@agent-compositor/core';
 
+export const pluginReloadBusy = 'Wait until all sessions finish before /reload.';
+
 type ManagementResult={ok:boolean;data?:unknown;error?:string};
 type Control=(args:any,signal:AbortSignal)=>Promise<ManagementResult>;
 /** User management has a replaceable service chain independent of model tool turns. */

@@ -1,5 +1,5 @@
 import type { Readable, Writable } from "node:stream";
-import { AgentCore } from "@agent-compositor/core";
+import { AgentCore, workflowDependencyApprovalDocument } from "@agent-compositor/core";
 import { decodeKeys, type DecoderState } from "./keys.js";
 import { TerminalRenderer } from "./renderer.js";
 import {StringDecoder} from 'node:string_decoder';
@@ -28,7 +28,10 @@ export async function runRepl(deps: ReplDeps): Promise<void> {
   // the ask channel only exists when a human is actually at the keyboard;
   // piped/headless sessions stay fail-closed (ask_user → deny)
   const core = deps.createCore(
-    (req) => useRaw||deps.promptKey?renderer.askApproval({ tool: req.tool, args: req.descriptor, reason: req.reason,signal:req.signal }):Promise.resolve(false),
+    req => useRaw || deps.promptKey ? renderer.askApproval({
+      tool: req.tool, args: req.descriptor, reason: req.reason, signal: req.signal, onceOnly: req.onceOnly,
+      document: workflowDependencyApprovalDocument(req.tool, req.input),
+    }) : Promise.resolve(false),
     useRaw ? (req) => renderer.askUser(req) : undefined,
   );
   const detachRenderer=renderer.attach(core);

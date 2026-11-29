@@ -71,7 +71,7 @@ describe('Monty sandbox', () => {
     const installed = app.createCore(async () => false);
     expect((await installed.host.emit('service.sandbox.run', { language: 'python', code: '6 * 7' })).value).toEqual({ value: { output: 42, stdout: '' } });
     const replacement = new AgentCore({ cwd: root, provider: new ScriptedProvider([]), serviceProviders: { 'service.sandbox.run': 'other' }, plugins: [
-      ...app.plugins.map(p => ({ manifest: p.manifest, hooks: p.hooks, tier: p.tier })),
+      ...app.plugins.map(p => ({ manifest: p.manifest, hooks: p.hooks, tier: p.tier, events: p.events })),
       { manifest: { name: 'other', version: '1.0.0', trust: 'trusted', provides: ['service.sandbox.run'] }, hooks: { 'service.sandbox.run': () => ({ value: { output: 'replacement', stdout: '' } }) } },
     ] });
     expect((await replacement.host.emit('service.sandbox.run', { language: 'python', code: 'not even Python' })).value).toEqual({ value: { output: 'replacement', stdout: '' } });

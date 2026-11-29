@@ -6,8 +6,7 @@ import {tmpdir} from 'node:os';
 import {fileURLToPath} from 'node:url';
 import {ScriptedProvider} from '@agent-compositor/core';
 import {buildApp} from '../src/build.js';
-import {connectWindowLayout} from '../src/opentui-windows.js';
-import {createOpenTuiHost} from '../src/opentui-host.js';
+import {connectInkFixture} from './ink-fixture.js';
 
 const cleanup:(()=>unknown|Promise<unknown>)[]=[];
 afterEach(async()=>{
@@ -27,9 +26,7 @@ it('freezes source time before a paused settings write settles while transient e
   cleanup.push(()=>app.close());
   expect(app.plugins.find(plugin=>plugin.manifest.name==='mascot')?.dir)
     .toBe(fileURLToPath(new URL('../../../plugins/mascot',import.meta.url)));
-  const layout=await connectWindowLayout(app,{panes:[{id:'session',label:'Main'}],initial:['session']});
-  layout.resize(100,36);cleanup.push(()=>layout.disconnect());
-  const host=createOpenTuiHost(app,layout);cleanup.push(()=>host.close());const core=host.core;
+  const fixture=connectInkFixture(app,100,36,true);cleanup.push(fixture.close);const core=fixture.ui.core;
   const views:{label:string|undefined;frame:string|undefined}[]=[];
   const committed=gate(),release=gate();let holdWrite=false,pause:Promise<unknown>|undefined;
   const visibilityCalls:{input:any;completion:ReturnType<typeof core.host.emit>}[]=[];
@@ -49,8 +46,7 @@ it('freezes source time before a paused settings write settles while transient e
       const result=await $.next();committed.resolve();await release.promise;return result;
     },
   });
-  await host.start();expect(core.host.hasPlugin('mascot')).toBe(true);
-  const unsubscribe=host.composerMedia.subscribe(false,()=>{});cleanup.push(unsubscribe);
+  await core.start();expect(core.host.hasPlugin('mascot')).toBe(true);
   await expect.poll(()=>visibilityCalls.find(call=>call.input.site==='plugin:mascot/companion'&&call.input.visible&&call.input.rows===6)).toBeDefined();
   const visible=visibilityCalls.find(call=>call.input.site==='plugin:mascot/companion'&&call.input.visible&&call.input.rows===6)!;
   expect((await visible.completion).faults).toEqual([]);

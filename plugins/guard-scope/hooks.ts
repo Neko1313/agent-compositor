@@ -14,7 +14,7 @@ interface ToolCheck {
 
 export default {
   "tool.check": async (event: ToolCheck, $?: { session: { cwd: string } }) => {
-    if (event.tool !== "write" && event.tool !== "edit") return undefined;
+    if (!["write", "edit", "notebook_edit"].includes(event.tool)) return undefined;
 
     const input = (event.input ?? {}) as { path?: string };
     if (!input.path) return undefined;

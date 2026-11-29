@@ -32,16 +32,30 @@ export interface CoreHumanRequestRoot {
   readonly signal:AbortSignal;
 }
 
+/** Register an attempt with an authenticated human channel. The token stays in-process. */
+export type CoreBackgroundHumanKind = 'workflow' | 'task';
+export type CoreBackgroundHumanOwner = (binding: {
+  root: CoreHumanRequestRoot;
+  runId: string;
+  generation: number;
+  signal: AbortSignal;
+  kind?: CoreBackgroundHumanKind;
+}) => { token: object; close(): void } | undefined;
+
 export interface CoreHumanRequestContext {
   readonly instance:object;
   readonly host:HooksHost;
   readonly origin:CoreHumanRequestOrigin;
   readonly signal:AbortSignal;
+  /** The foreground turn that requested a read during prompt preparation. */
+  readonly attachmentTurnId?:string;
   /** Owning agent family lifetime, independent of delegation authority. */
   readonly root:CoreHumanRequestRoot;
   readonly serviceScope?:HooksServiceScope;
   readonly invocationOrigin:unknown;
   readonly delegatedFrom?:CoreHumanRequestContext;
+  /** Private attempt identity for authorized background workers and normal descendants. */
+  readonly backgroundHuman?: object;
 }
 
 export type CoreHumanFormHandler=(plugin:string,request:UiForm,signal:AbortSignal,

@@ -1,15 +1,32 @@
 {
   "name": "workflows",
   "version": "1.6.1",
-  "description": "Replaceable dynamic background workflows with persistent dependency stages, bounded parallelism, expansion, conditional branches, pause/resume/retry and Python/Monty journal compatibility.",
+  "description": "Dynamic background workflows with persistent stages, plus isolated JavaScript and Python scripts with journaled agent effects.",
   "trust": "trusted",
   "capabilities": [
     "tool"
   ],
   "commands": [
     {
+      "name": "/effort",
+      "description": "Set session workflow orchestration",
+      "usage": "/effort ultracode [on|off|status]",
+      "execution": "immediate"
+    },
+    {
+      "name": "/workflow",
+      "description": "Plan and start a workflow for a goal",
+      "usage": "/workflow <goal>"
+    },
+    {
+      "name": "/workflow-foreground",
+      "description": "Run a saved JavaScript workflow in the current turn",
+      "usage": "/workflow-foreground [--scope project|user|plugin] <name> [JSON args]"
+    },
+    {
       "name": "/workflows",
-      "description": "Open workflow runs and replay journal",
+      "description": "Open workflow runs and saved plans",
+      "usage": "/workflows [<run|run-js> <project|user> <name> [input]]",
       "ui": {
         "site": "runs"
       }
@@ -17,6 +34,8 @@
   ],
   "hookTimeouts": {
     "ui.press": 300000,
+    "service.agent.run": 600000,
+    "service.workflow.javascript.run": 300000,
     "service.workflow.run": 300000
   },
   "compositor": {

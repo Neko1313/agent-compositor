@@ -4,6 +4,11 @@
 
 ## Use
 
+Use `/compact [focus]` to summarize older history. The optional focus
+describes which details to retain, for example `/compact Preserve decisions
+and tests still failing`. The focus applies to that summary request.
+Use `/clear` to start a fresh conversation with the same system prompt.
+
 This plugin is available through the default `agent-compositor` marketplace.
 Installation does not enable it. Install in the chosen scope first to pin its
 version independently of the host, then enable explicitly with

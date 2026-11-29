@@ -60,7 +60,7 @@ export function modelToolParameters(tool:ToolSpec):Record<string,unknown> {
 }
 
 /**
- * Surgical edit. Semantics harvested from Claude Code / the kimi fork:
+ * Replacement rules used by Compositor:
  *  - exact match required; empty or ambiguous (multi without replaceAll) → error
  *  - fallback: whitespace-normalized match (indentation drift), reported
  *  - every successful edit pushes an undo entry (swap old/new)

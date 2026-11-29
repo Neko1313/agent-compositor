@@ -3,6 +3,7 @@ import type { Cell, StyledCell } from "./cell.js";
 import { blankCell, styleKey } from "./cell.js";
 
 type DiffOp = NonNullable<RenderMessage["ops"]>[number];
+type CellRectangle = Pick<NonNullable<RenderMessage['raster']>, 'row' | 'column' | 'rows' | 'columns'>;
 
 export interface Segment {
   text: string;
@@ -14,6 +15,30 @@ export interface Cursor {
   col: number;
 }
 
+type RenderSegments = readonly Readonly<Segment>[];
+const emptySegments: RenderSegments = Object.freeze([]);
+const maskedCell = blankCell();
+const retainedRows = new WeakSet<Cell[]>();
+
+/** Create an owned, immutable row that an in-process renderer can retain by identity. */
+export function retainRenderRow(cells: readonly Cell[]): Cell[] {
+  const row = cells.map(cell => Object.freeze({ ...cell }));
+  Object.freeze(row);
+  retainedRows.add(row);
+  return row;
+}
+
+function equalRows(current: Cell[], next: Cell[], blankStart = 0, blankEnd = 0): boolean {
+  if (current.length !== next.length) return false;
+  for (let column = 0; column < current.length; column++) {
+    const a = current[column];
+    const b = column >= blankStart && column < blankEnd ? maskedCell : next[column];
+    if (a.ch !== b.ch || a.fg !== b.fg || a.bg !== b.bg || a.bold !== b.bold || a.dim !== b.dim ||
+        a.italic !== b.italic || a.underline !== b.underline) return false;
+  }
+  return true;
+}
+
 /**
  * A surface's virtual cell grid. Neovim-style semantics: a full render
  * replaces everything; diff ops mutate in place and a flush repaints.
@@ -22,7 +47,12 @@ export interface Cursor {
  */
 export class SurfaceGrid {
   private rows: Cell[][] = [];
+  private changeCount = 0;
+  private readonly renderCache = new WeakMap<Cell[], { plain?: RenderSegments; cursor?: { column: number; segments: RenderSegments } }>();
   cursor: Cursor | undefined;
+
+  /** Changes only when a full render modifies cells or diff ops are applied. */
+  get revision(): number { return this.changeCount; }
 
   get width(): number {
     let w = 0;
@@ -35,13 +65,27 @@ export class SurfaceGrid {
   }
 
   equals(grid:Cell[][]):boolean {
-    if(this.rows.length!==grid.length)return false;
-    const keys=['ch','fg','bg','bold','dim','italic','underline'] as const;
-    return this.rows.every((row,y)=>row.length===grid[y].length&&row.every((cell,x)=>keys.every(key=>cell[key]===grid[y][x][key])));
+    return this.rows.length === grid.length && this.rows.every((row, index) => equalRows(row, grid[index]));
   }
 
-  applyFull(grid: Cell[][]): void {
-    this.rows = grid.map((row) => row.map((c) => ({ ...c })));
+  applyFull(grid: Cell[][], blankRegion?: CellRectangle): boolean {
+    let rows = this.rows.length === grid.length ? undefined : this.rows.slice(0, grid.length);
+    for (let index = 0; index < grid.length; index++) {
+      const row = grid[index];
+      const current = this.rows[index];
+      const mask = blankRegion && index >= blankRegion.row && index < blankRegion.row + blankRegion.rows ? blankRegion : undefined;
+      const start = mask?.column ?? 0;
+      const end = start + (mask?.columns ?? 0);
+      const retained = end <= start && retainedRows.has(row);
+      if (current === row && retained) continue;
+      if (current && equalRows(current, row, start, end)) continue;
+      rows ??= this.rows.slice();
+      rows[index] = retained ? row : row.map((cell, column) => column >= start && column < end ? blankCell() : { ...cell });
+    }
+    if (!rows) return false;
+    this.rows = rows;
+    this.changeCount++;
+    return true;
   }
 
   applyOps(ops: DiffOp[]): void {
@@ -62,6 +106,7 @@ export class SurfaceGrid {
           break;
       }
     }
+    if (ops.length) this.changeCount++;
   }
 
   private ensureRow(row: number): Cell[] {
@@ -70,7 +115,9 @@ export class SurfaceGrid {
   }
 
   private set(row: number, col: number, cells: Cell[]): void {
-    const target = this.ensureRow(row);
+    let target = this.ensureRow(row);
+    if (retainedRows.has(target)) target = this.rows[row] = target.slice();
+    this.renderCache.delete(target);
     while (target.length < col) target.push(blankCell());
     for (let i = 0; i < cells.length; i++) {
       target[col + i] = { ...cells[i] };
@@ -90,24 +137,52 @@ export class SurfaceGrid {
 
   /** Row content as styled segments, consecutive same-style cells merged. */
   segments(row: number, inverseAt?: Cursor): Segment[] {
-    const cells: StyledCell[] = (this.rows[row] ?? []).map((c, i) =>
-      inverseAt && inverseAt.row === row && inverseAt.col === i ? { ...c, inverse: true } : c,
-    );
+    return this.mergeSegments(this.rows[row] ?? [], inverseAt?.row === row ? inverseAt.col : undefined);
+  }
+
+  /** Immutable segments retain identity while the row and its cursor column match. */
+  renderSegments(row: number, inverseAt?: Cursor): RenderSegments {
+    const cells = this.rows[row];
+    if (!cells?.length) return emptySegments;
+    let cache = this.renderCache.get(cells);
+    if (!cache) {
+      cache = {};
+      this.renderCache.set(cells, cache);
+    }
+    const column = inverseAt?.row === row ? inverseAt.col : undefined;
+    if (column === undefined || column < 0 || column >= cells.length) {
+      return cache.plain ??= this.immutableSegments(cells);
+    }
+    if (cache.cursor?.column !== column) cache.cursor = { column, segments: this.immutableSegments(cells, column) };
+    return cache.cursor.segments;
+  }
+
+  private immutableSegments(cells: Cell[], column?: number): RenderSegments {
+    return Object.freeze(this.mergeSegments(cells, column).map(segment => {
+      Object.freeze(segment.style);
+      return Object.freeze(segment);
+    }));
+  }
+
+  private mergeSegments(cells: Cell[], column?: number): Segment[] {
     if (cells.length === 0) return [];
     const out: Segment[] = [];
-    let cur: StyledCell = cells[0];
+    let cur: StyledCell = column === 0 ? { ...cells[0], inverse: true } : cells[0];
+    let key = styleKey(cur);
     let text = cur.ch;
     const push = (c: StyledCell) => {
       const { ch: _ch, ...style } = c;
       out.push({ text, style });
     };
     for (let i = 1; i < cells.length; i++) {
-      const c = cells[i];
-      if (styleKey(c) === styleKey(cur)) {
+      const c: StyledCell = column === i ? { ...cells[i], inverse: true } : cells[i];
+      const nextKey = styleKey(c);
+      if (nextKey === key) {
         text += c.ch;
       } else {
         push(cur);
         cur = c;
+        key = nextKey;
         text = c.ch;
       }
     }

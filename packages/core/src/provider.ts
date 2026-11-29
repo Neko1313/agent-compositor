@@ -29,6 +29,25 @@ export interface ToolDecl {
   parameters: Record<string, unknown>;
 }
 
+export type ProviderFailureCode =
+  | "context_overflow"
+  | "request_too_large"
+  | "rate_limit"
+  | "authentication"
+  | "billing_error"
+  | "overloaded"
+  | "model_not_found"
+  | "invalid_request"
+  | "server_error";
+
+/** An adapter may throw a classified failure instead of emitting a finish event. */
+export class ProviderError extends Error {
+  constructor(message: string, readonly errorCode: ProviderFailureCode) {
+    super(message);
+    this.name = "ProviderError";
+  }
+}
+
 export type ProviderEvent =
   | { type: "text_delta"; text: string }
   | {
@@ -51,6 +70,7 @@ export type ProviderEvent =
       type: "finish";
       reason: "stop" | "tool_calls" | "length" | "error";
       error?: string;
+      errorCode?: ProviderFailureCode;
     };
 
 export interface CompletionRequest {
@@ -61,6 +81,8 @@ export interface CompletionRequest {
   signal: AbortSignal;
   model?: string;
   profile?: string;
+  /** Override the selected provider profile's reasoning effort for this request. */
+  reasoningEffort?: string;
   maxOutputTokens?: number;
 }
 
@@ -82,6 +104,7 @@ export interface ScriptedStep {
   toolCalls?: { name: string; args: unknown }[];
   finish?: "stop" | "tool_calls" | "length" | "error";
   error?: string;
+  errorCode?: ProviderFailureCode;
   usage?: { inputTokens: number; outputTokens: number };
   hold?: boolean;
 }
@@ -121,7 +144,11 @@ export class ScriptedProvider implements ModelProvider {
         await parked.promise;
         if (req.signal.aborted) return;
       } else if (this.opts.respectSignal && req.signal.aborted) return;
-      yield { type: "finish", reason: step.finish ?? (step.toolCalls ? "tool_calls" : "stop"), error: step.error };
+      yield {
+        type: "finish", reason: step.finish ?? (step.toolCalls ? "tool_calls" : "stop"),
+        error: step.error,
+        ...(step.errorCode ? {errorCode:step.errorCode} : {}),
+      };
     } finally { parked?.dispose(); }
   }
 

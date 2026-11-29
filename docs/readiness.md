@@ -5,6 +5,10 @@ Compositor itself and other projects. A release number, a large tool catalog or
 a passing unit suite does not establish that outcome. This page tracks the
 required evidence; it is not a declaration that 1.0 is ready.
 
+The OpenTUI references below record earlier development and archive checks.
+The current application ships Ink. Use the [terminal manual](02-ui.md) and
+[visual bench](../tools/visual/README.md) for current behavior and commands.
+
 ## Current development checkpoint — 2026-11-15
 
 On 2026-11-16, `npm audit --omit=dev` at `447e6fd` reported five low-severity
@@ -532,9 +536,10 @@ plugin and its authoring grade correctly fails. These checks establish the
 transport/lifecycle boundary; repeated independently graded real development and
 initial useful-plugin delivery remain open. See the [launcher contract](evals.md#retained-installed-cli-plugin-authoring).
 
-OpenTUI runs the configured application through `--renderer opentui`; Ink remains
-the default. Revision `3281bda` adds private delegated and managed agent request
-windows, genuine producer/controller ownership and source-Core lifetimes.
+At that checkpoint, the configured OpenTUI application used
+`--renderer opentui` and Ink was the default. Revision `3281bda` added private
+delegated and managed agent request windows, with producer/controller ownership
+and source-Core lifetimes.
 Independent managed requests survive Main resume; expired Main descendants are
 revoked. These behaviors pass ten actual-CLI checks, including selected-controller
 leases, privacy, exact effects and managed archive/shutdown.
@@ -1041,14 +1046,11 @@ public shipping files match the exercised Linux archive.
 
 ### Planned OpenTUI migration — 2026-11-13
 
-The user explicitly requested adding migration to OpenTUI to the plan. OpenTUI
-is the intended future terminal frontend. The opt-in
-[application frontend](02-ui.md#experimental-opentui-application-frontend) now
-runs the configured app with `compositor --renderer opentui`. The deterministic
-[conversation and workflow preview](02-ui.md#opentui-conversation-prototype)
-remains a separate development fixture. Ink remains the default.
-The acceptance checks below govern the switch to a shipping frontend. Preserve the agent core, provider adapters, permissions, tools,
-session state and extension ownership contracts throughout the migration.
+This section records the migration plan as it stood on 2026-11-13. The opt-in
+application frontend ran the configured app with `compositor --renderer opentui`.
+The deterministic conversation and workflow preview was a separate development
+fixture. Ink was the default. The acceptance checks below described the proposed
+change at that checkpoint.
 
 1. Build a separate `renderer-opentui` prototype using the existing Bun/React
    stack. Exercise the message editor, the original Ghost beside the composer,
@@ -1148,7 +1150,7 @@ live-model spending limit or interrupt the current approval-work fixes.
 
 ### Opt-in OpenTUI application integration — 2026-11-14
 
-`--renderer opentui` now connects the actual BuiltApp, provider router, private
+At this checkpoint, `--renderer opentui` connected the BuiltApp, provider router, private
 credential store, session repository and loaded plugin handlers to native
 conversation and semantic plugin windows. Explicit settings forms have their
 own operation and window, so Main's pending question does not block editing a
@@ -1627,17 +1629,17 @@ Each gate needs links to source, commands, immutable revisions and retained run
 artifacts. A narrow passing check cannot close a broader gate. Missing,
 contradictory or non-reproducible evidence leaves the gate open.
 
-The built-in OpenTUI Main editor now persists unsent text per session. Ink and
-selected plugin editors still keep their ordinary Main drafts in memory. Durable
-recovery must distinguish a draft from identical input already admitted to the
-session, including a crash between journal admission and editor acknowledgement.
+Ink persists unsent Main text per session in its built-in editor. Selected
+plugin editors retain in-memory drafts. Durable recovery distinguishes a draft
+from identical input already admitted to the session, including a crash between
+journal admission and editor acknowledgement.
 The [identical-input regression](../packages/core/test/followup-interruption.test.ts)
 queues two identical messages, retries one by its recovery ID and checks that
 the other remains available after journal replay. Matching by text alone would
 conflate them. Core can now reserve a single-use input identity before starting
 admission, and controlled tests correlate it with new, queued and steering intent
-records, including a late write after interruption. The built-in OpenTUI editor
-uses that capability; the Core tests alone do not establish all crash boundaries.
+records, including a late write after interruption. The built-in Ink editor
+uses that capability for prompt submission and steering.
 The private storage component has focused tests for per-session
 files, bounded input, malformed-file preservation and correlating a prepared ID
 with the exact journal intent and text. Each instance owns its versions;
@@ -1671,31 +1673,23 @@ A session-scoped coordinator now saves a prepared input identity before calling
 Core admission, blocks stale revisions and retains ambiguous input for explicit
 review if admission or clearing fails. Focused tests cover queued admission,
 clearing failure, session replacement and conflict refresh without calling a
-model. OpenTUI's host now binds the coordinator to each Core generation and
-accepts negotiated, revision-checked changes for the built-in editor. Once a
-client opts in, normal prompts and host commands are armed before dispatch.
-Host and wire tests cover a resumed session, stale ports, a prompt and a command.
-The built-in renderer now consumes draft state, serializes edits around Enter,
-and presents explicit review and conflict selection. The PTY scenario verifies
-normal restart, SIGKILL after a saved edit, ambiguous input, fast Enter with
-later typing and conflict selection with a loopback provider. These are scoped
-checks, not arbitrary crash or power-loss durability; selected editors and broader
-terminal coverage remain open.
-The native presentation protocol negotiates draft exchange and a separate
-optional review capability. The latter carries conflict variants and explicit
-review, resolution and refresh actions; older peers receive only the fields they
-understand. Host, client and wire tests cover stale versions, hidden windows,
-conflict refresh and explicit review without a model call. The built-in renderer
-uses these operations. Nine dedicated PTY scenarios passed against a locally
-built, relocated Linux x64 executable
+model. The Ink host binds the coordinator to each Core generation, serializes
+built-in editor changes, and writes ahead of Main prompt, steering and typed host
+command admission. Alt+D explicitly opens an ambiguous send for editing or
+cycles through read-only conflict variants. The host tests cover `--continue`,
+an ambiguous send, a refused write-ahead and switching between saved drafts.
+The [Ink PTY scenario](../tools/visual/main-draft-check.mjs) covers restart after
+a saved edit before the first message and one scripted reply after Enter. Ink
+conflict selection, power-loss durability and installed-archive coverage remain open.
+
+Before renderer retirement, nine dedicated OpenTUI PTY scenarios passed against
+a locally built, relocated Linux x64 executable
 (SHA-256 `34ce8da1eace32fc9e16861e1abbc91e101d626748ad147d073e09d6ecde5ca2`):
 normal resume, review by keyboard and mouse, conflict selection, a second conflict
 page, conflict selection by mouse, SIGKILL after a saved edit, Enter followed by
 later input, and a normal Ctrl+C exit with a pending edit. The external renderer's
 SHA-256 is `cd7977d88bbf53d2e94891804856124c5f2af563887dc9586b9511a871ded196`.
-Reports are in `dist/goal-main-draft-ultimate-*`. They do not certify other
-platforms or a physical terminal. The scenarios are included in source CI and
-the four-platform installed-archive workflow for future runs.
+Historical reports are in `dist/goal-main-draft-ultimate-*`.
 
 The [check/report cooperation test](../packages/app/test/check-report-cooperation.test.ts)
 runs actual Vitest through `project_check`, reads its generated JSON through

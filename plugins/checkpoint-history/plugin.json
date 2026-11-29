@@ -15,7 +15,8 @@
   "commands": [
     {
       "name": "/checkpoints",
-      "description": "Browse turn checkpoints"
+      "description": "Browse turn checkpoints",
+      "execution": "immediate"
     },
     {
       "name": "/restore",

@@ -8,6 +8,7 @@ This plugin is available through the default `agent-compositor` marketplace.
 Installation does not enable it. Install in the chosen scope first to pin its
 version independently of the host, then enable explicitly with
 `/extensions enable checkpoint-history --project` (or `--user`), then `/reload`.
+Run `/checkpoints` to open or reopen the panel while the agent is working.
 
 ## Develop
 

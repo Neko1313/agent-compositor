@@ -193,6 +193,9 @@ export default {
       return { deny: String(error) };
     }
   },
+  "command.invoke": async (e: {name: string}, $: any) => {
+    if (e.name === "/checkpoints") await show($);
+  },
   "prompt.submit": async (e: any, $: any) => {
     const [command, id, mode] = e.text.trim().split(/\s+/);
     if (!["/checkpoints", "/restore", "/review", "/rewind"].includes(command))
